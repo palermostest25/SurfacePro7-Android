@@ -22,9 +22,11 @@ F=$MODULE_DIR/files
 W=$STAGE/boot-menu; rm -rf "$W"; mkdir -p "$W"
 
 # 1. our setup_install() must match BlissOS' (see files/iso/9-surfaceos)
-( cd "$W" && gzip -dc "$ISO_DIR/initrd.img" | cpio -id --quiet scripts/1-install )
+( cd "$W" && gzip -dc "$ISO_DIR/initrd.img" | cpio -id --quiet '*scripts/1-install' )
+inst=$(find "$W" -path '*scripts/1-install' -type f | head -1)
+[ -n "$inst" ] || die "initrd has no scripts/1-install (BlissOS changed its installer hook)"
 expect=bc0898f52dd16a5524bd9b9a32a5bc6fa36611879e662166eb54d1b57ecd417d
-got=$(sha256sum "$W/scripts/1-install" | cut -d' ' -f1)
+got=$(sha256sum "$inst" | cut -d' ' -f1)
 [ "$got" = "$expect" ] || die "BlissOS changed initrd scripts/1-install ($got); review modules/boot-menu/files/iso/9-surfaceos and update the hash"
 mkdir -p "$ISO_ADD/scripts"
 install -m644 "$F/iso/9-surfaceos" "$ISO_ADD/scripts/9-surfaceos"

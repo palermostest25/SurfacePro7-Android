@@ -56,7 +56,7 @@ def find_grub(esp):
 
 def refind_conf(grub, esp):
     icon = "\\EFI\\SurfaceOS\\icons\\"
-    android_icon = "os_android.png" if os.path.exists(os.path.join(SRC, "icons/os_android.png")) else "os_linux.png"
+    android_icon = "os_surfaceos.png" if os.path.exists(os.path.join(esp, "EFI/SurfaceOS/icons/os_surfaceos.png")) else "os_linux.png"
     conf = """# SurfaceOS boot menu (rEFInd). Edit freely; reinstalling rewrites it.
 timeout 5
 enable_touch
@@ -98,6 +98,9 @@ def install_refind(root, esp):
         if os.path.isdir(os.path.join(SRC, d)):
             shutil.rmtree(os.path.join(dst, d), ignore_errors=True)
             shutil.copytree(os.path.join(SRC, d), os.path.join(dst, d))
+    # the installer's own logo as the SurfaceOS tile
+    if os.path.exists("/etc/bliss/blissos_logo.png"):
+        shutil.copy2("/etc/bliss/blissos_logo.png", os.path.join(dst, "icons/os_surfaceos.png"))
     with open(os.path.join(dst, "refind.conf"), "w") as f:
         f.write(refind_conf(grub, esp))
 
