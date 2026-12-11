@@ -37,7 +37,7 @@ index 1baff85..403de9b 100644
  		 */
  		if (last + 5 > ktime_get_seconds())
 -			usleep_range(1 * USEC_PER_MSEC, 5 * USEC_PER_MSEC);
-+			usleep_idle_range(1 * USEC_PER_MSEC, 5 * USEC_PER_MSEC);
++			usleep_range_idle(1 * USEC_PER_MSEC, 5 * USEC_PER_MSEC);
  		else
 -			msleep(200);
 +			schedule_timeout_idle(msecs_to_jiffies(200));
