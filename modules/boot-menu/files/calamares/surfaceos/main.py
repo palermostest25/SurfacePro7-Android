@@ -28,20 +28,20 @@ def pretty_name():
     return "Setting up the SurfaceOS boot menu."
 
 
-def run(cmd):
+def sh(cmd):
     libcalamares.utils.debug("surfaceos: " + " ".join(cmd))
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           universal_newlines=True)
 
 
 def esp_device(esp_mount):
-    out = run(["findmnt", "-no", "SOURCE", esp_mount]).stdout.strip()
+    out = sh(["findmnt", "-no", "SOURCE", esp_mount]).stdout.strip()
     return out or None
 
 
 def disk_and_part(dev):
     name = os.path.basename(dev)
-    disk = run(["lsblk", "-no", "PKNAME", dev]).stdout.strip().splitlines()
+    disk = sh(["lsblk", "-no", "PKNAME", dev]).stdout.strip().splitlines()
     part = open("/sys/class/block/%s/partition" % name).read().strip()
     return "/dev/" + disk[0], part
 
@@ -111,9 +111,9 @@ def install_refind(root, esp):
     disk, part = disk_and_part(dev)
     # replace an older SurfaceOS entry, then create ours (efibootmgr -c puts
     # the new entry first in BootOrder)
-    for m in re.finditer(r"^Boot([0-9A-F]{4})\*? SurfaceOS", run(["efibootmgr"]).stdout, re.M):
-        run(["efibootmgr", "-b", m.group(1), "-B"])
-    r = run(["efibootmgr", "-c", "-d", disk, "-p", part, "-L", "SurfaceOS",
+    for m in re.finditer(r"^Boot([0-9A-F]{4})\*? SurfaceOS", sh(["efibootmgr"]).stdout, re.M):
+        sh(["efibootmgr", "-b", m.group(1), "-B"])
+    r = sh(["efibootmgr", "-c", "-d", disk, "-p", part, "-L", "SurfaceOS",
              "-l", "\\EFI\\SurfaceOS\\refind_x64.efi"])
     libcalamares.utils.debug(r.stdout)
 
@@ -151,3 +151,12 @@ def run_job():
         libcalamares.utils.warning("surfaceos: boot menu setup failed: %s" % e)
     libcalamares.job.setprogress(1.0)
     return None
+
+
+def run():
+    """Calamares' entry point (called with no arguments)."""
+    try:
+        return run_job()
+    except Exception as e:  # the menu is optional; never fail the install
+        libcalamares.utils.warning("surfaceos: %s" % e)
+        return None
