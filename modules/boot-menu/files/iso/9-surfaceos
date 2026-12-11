@@ -1,7 +1,7 @@
 # shellcheck shell=sh
 # SurfaceOS: sourced by the BlissOS initrd from <ISO>/scripts/ after its own
 # scripts. In installer mode it layers SurfaceOS' installer changes (boot
-# menu step, scaling) over the writable /install overlay.
+# menu step) over the writable /install overlay.
 #
 # setup_install() below is BlissOS' own (initrd scripts/1-install) with one
 # step added at the end; modules/boot-menu/build.sh refuses to build if the
@@ -26,10 +26,8 @@ setup_install() {
 	# --- SurfaceOS ---
 	if [ -d /install/cdrom/surfaceos/install ]; then
 		cp -a /install/cdrom/surfaceos/install/. /install/
-		case "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" in
-		"Surface Pro 7"*|"Surface Laptop 3"*)
-			# 2736x1824 / 2256x1504 panels: draw the installer at 2x
-			echo "QT_SCALE_FACTOR=2" >> /install/etc/environment ;;
-		esac
+		# No forced QT_SCALE_FACTOR: the live X session does not run at the
+		# panel's native resolution, and 2x left Calamares less room than its
+		# minimum window (800x520), which aborts it on start.
 	fi
 }
