@@ -75,9 +75,12 @@ You need:
    first under *Boot configuration*.
 5. **Boot the stick**: hold **Volume Down** and press **Power**. In the menu,
    pick **Install SurfaceOS** (to run it from the stick first, pick **Try**).
-6. The installer is graphical. Pick the target partition and go through the
+6. A small window first asks *Specify bootloader*: keep **GRUB** (the
+   default) and press OK. SurfaceOS adds its own touch menu on top of GRUB.
+   If you pick rEFInd or None, you won't get the SurfaceOS menu.
+7. The installer is graphical. Pick the target partition and go through the
    steps. At the end it installs the boot menu.
-7. Restart and choose **SurfaceOS**. On first start, Google setup runs, then
+8. Restart and choose **SurfaceOS**. On first start, Google setup runs, then
    a notification asks you to open **Surface Center**, where you choose
    your home screen.
 
