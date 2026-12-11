@@ -40,6 +40,18 @@ grep -q '^  - boot-postcfg$' "$W/settings.conf" || die "Calamares settings.conf 
 sed -i 's/^  - boot-postcfg$/  - boot-postcfg\n  - surfaceos/' "$W/settings.conf"
 install -m644 "$W/settings.conf" "$IO/etc/calamares/settings.conf"
 
+# Installer launcher: no "which bootloader" question. SurfaceOS' boot menu
+# sits on top of BlissOS' GRUB, so GRUB is the only right answer.
+unsquashfs -cat "$INSTALL_SFS" usr/bin/aaropa-calamares > "$W/aaropa-calamares"
+grep -q '^if ! arg_bootloader "\$1"; then$' "$W/aaropa-calamares" || die "aaropa-calamares changed upstream; review the bootloader prompt patch"
+sed -i 's/^if ! arg_bootloader "\$1"; then$/if ! arg_bootloader "${1:-grub}"; then/' "$W/aaropa-calamares"
+install -Dm755 "$W/aaropa-calamares" "$IO/usr/bin/aaropa-calamares"
+for f in root/Desktop/calamares.desktop root/.jwmrc; do
+	unsquashfs -cat "$INSTALL_SFS" "$f" > "$W/${f##*/}"
+	sed -i "s/Install BlissOS/Install $PRODUCT_NAME/" "$W/${f##*/}"
+	install -Dm644 "$W/${f##*/}" "$IO/$f"
+done
+
 # rEFInd binaries + icons + a theme
 zip=$DL/refind-bin-$REFIND_VERSION.zip
 fetch "$REFIND_URL" "$zip"
@@ -84,6 +96,12 @@ if anchor not in s:
     sys.exit("grub.cfg: install entry not found")
 s = s.replace(anchor, anchor + "\n" + win, 1)
 s = s.replace("set timeout=30", "set timeout=15", 1)
+# Hand the kernel the panel's native mode instead of the menu's 1024x768:
+# the installer desktop runs on that framebuffer (no i915 there), and at
+# 1024x768 it was stretched and blurry. Android switches to i915 anyway.
+if "set gfxpayload=keep" not in s:
+    sys.exit("grub.cfg: gfxpayload=keep not found")
+s = s.replace("set gfxpayload=keep", "set gfxpayload=2736x1824,2256x1504,auto", 1)
 open(p, "w").write(s)
 PY
 install -m644 "$W/grub.cfg" "$G/grub.cfg"

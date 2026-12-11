@@ -26,8 +26,26 @@ setup_install() {
 	# --- SurfaceOS ---
 	if [ -d /install/cdrom/surfaceos/install ]; then
 		cp -a /install/cdrom/surfaceos/install/. /install/
-		# No forced QT_SCALE_FACTOR: the live X session does not run at the
-		# panel's native resolution, and 2x left Calamares less room than its
-		# minimum window (800x520), which aborts it on start.
+		surfaceos_scale
 	fi
+}
+
+# The installer desktop (Xorg + JWM) runs on the firmware framebuffer, at the
+# mode GRUB handed over (native on SP7/SL3, see boot/grub/grub.cfg). Draw it
+# at 2x on high-DPI panels. Only when the framebuffer is tall enough: at 2x
+# Calamares needs at least 800x520 logical pixels plus the taskbar, or it
+# aborts on start.
+surfaceos_scale() {
+	size=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)
+	h=${size#*,}
+	case "$h" in ''|*[!0-9]*) return ;; esac
+	[ "$h" -ge 1400 ] || return
+	printf 'QT_SCALE_FACTOR=2\nGDK_SCALE=2\nGDK_DPI_SCALE=1\nXCURSOR_SIZE=48\n' >> /install/etc/environment
+	j=/install/root/.jwmrc
+	[ -f "$j" ] && sed -i \
+		-e 's/Sans-10/Sans-20/g' \
+		-e 's/height="30"/height="60"/; s/height="22"/height="44"/' \
+		-e 's|<Height>28</Height>|<Height>56</Height>|' \
+		-e 's|<Width>4</Width>|<Width>8</Width>|' \
+		-e 's/maxwidth="256"/maxwidth="512"/' "$j"
 }

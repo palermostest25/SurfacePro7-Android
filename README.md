@@ -75,11 +75,16 @@ You need:
    first under *Boot configuration*.
 5. **Boot the stick**: hold **Volume Down** and press **Power**. In the menu,
    pick **Install SurfaceOS** (to run it from the stick first, pick **Try**).
-6. A small window first asks *Specify bootloader*: keep **GRUB** (the
-   default) and press OK. SurfaceOS adds its own touch menu on top of GRUB.
-   If you pick rEFInd or None, you won't get the SurfaceOS menu.
-7. The installer is graphical. Pick the target partition and go through the
-   steps. At the end it installs the boot menu.
+6. Tap **Install SurfaceOS** on the desktop. On the **Partitions** page:
+   - Tap the **Free Space** row, then **Create**: File System **ext4**,
+     Mount Point **/**, and the maximum size.
+   - Tap the small **FAT32** partition (about 100 MiB, the EFI partition),
+     then **Edit**: Content **Keep** (don't format it), Mount Point
+     **/boot/efi**.
+   - Leave the Windows (NTFS) partitions alone. Press **Next** and keep the
+     defaults to the end. The last step installs the boot menu.
+7. If the installer doesn't open, open **Menu → QTerminal** and run
+   `QT_SCALE_FACTOR=1 aaropa-calamares grub`.
 8. Restart and choose **SurfaceOS**. On first start, Google setup runs, then
    a notification asks you to open **Surface Center**, where you choose
    your home screen.
