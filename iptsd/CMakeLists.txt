@@ -25,8 +25,10 @@ endforeach()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# gnu++17 predefines the macro "linux", which breaks iptsd::core::linux
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-add_compile_options(-O2 -march=x86-64-v3 -fexceptions -frtti -Wno-everything)
+add_compile_options(-Ulinux -O2 -march=x86-64-v3 -fexceptions -frtti -Wno-everything)
 
 add_library(fmt_static STATIC ${fmt_SOURCE_DIR}/src/format.cc ${fmt_SOURCE_DIR}/src/os.cc)
 target_include_directories(fmt_static PUBLIC ${fmt_SOURCE_DIR}/include)
