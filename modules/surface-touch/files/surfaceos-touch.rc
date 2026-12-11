@@ -1,0 +1,36 @@
+# SurfaceOS touch (IPTS): see /vendor/bin/sp7-touch
+service sp7-touch /vendor/bin/sp7-touch
+    user root
+    group root system
+    seclabel u:r:su:s0
+    oneshot
+    disabled
+
+on post-fs-data
+    start sp7-touch
+
+# One iptsd per IPTS device, restarted after suspend when needed.
+# (upstream: android-generic/iptsd android/iptsd-runner.rc; the "iptsd"
+# SELinux domain is not part of the BlissOS image, so it runs as su)
+service iptsd-runner /vendor/bin/iptsd-runner
+    class main
+    user root
+    group root input uhid
+    oneshot
+    disabled
+    seclabel u:r:su:s0
+    writepid /dev/cpuset/foreground/tasks
+
+# Driver reload on resume, requested by iptsd-runner when the IPTS firmware
+# fails to come back ("Failed to set memory window"). Off unless
+# persist.sys.sp7.touch_reload=1 (PickleHik3's ipts suspend fixes make it
+# unnecessary on the Surface Pro 7).
+on property:vendor.iptsd.reload_driver=ipts
+    exec u:r:su:s0 root root -- /vendor/bin/modprobe -r ipts
+    exec u:r:su:s0 root root -- /vendor/bin/modprobe ipts
+    setprop vendor.iptsd.reload_driver 0
+
+on property:vendor.iptsd.reload_driver=ithc
+    exec u:r:su:s0 root root -- /vendor/bin/modprobe -r ithc
+    exec u:r:su:s0 root root -- /vendor/bin/modprobe ithc
+    setprop vendor.iptsd.reload_driver 0

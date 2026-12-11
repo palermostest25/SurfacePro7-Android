@@ -1,0 +1,104 @@
+From d1c92ec7f3cd9fc56c5a0bc923898f950776d6c6 Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Wed, 30 Sep 2026 21:22:24 +0300
+Subject: [PATCH] Add a debug sysfs file to send feedback commands to the
+ sensor
+
+Writing an ipts_feedback_cmd_type to sensor_cmd sends it through the
+HID2ME buffer, to test whether GOTO_SENSING or a reset clears the SP7
+touch stall without a power cycle. Debug only, not for sp7-resume.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015NsR8TLpPVL9rE35vpG9dZ
+---
+ src/main.c | 46 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/src/main.c b/src/main.c
+index 8ec88ca..af5d98f 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -9,6 +9,7 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
++#include <linux/kstrtox.h>
+ #include <linux/mei_cl_bus.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+@@ -20,6 +21,7 @@
+ #include "context.h"
+ #include "control.h"
+ #include "mei.h"
++#include "spec-dma.h"
+ #include "spec-mei.h"
+ 
+ static int ipts_set_dma_mask(struct mei_cl_device *cldev)
+@@ -30,6 +32,44 @@ static int ipts_set_dma_mask(struct mei_cl_device *cldev)
+ 	return dma_coerce_mask_and_coherent(&cldev->dev, DMA_BIT_MASK(32));
+ }
+ 
++/*
++ * Debug interface: writing an &enum ipts_feedback_cmd_type (e.g. 1 = soft reset,
++ * 3 = goto sensing) sends that command to the sensor through the HID2ME buffer.
++ */
++static ssize_t sensor_cmd_store(struct device *dev, struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	int ret = 0;
++	u32 cmd = 0;
++	struct ipts_context *ipts = dev_get_drvdata(dev);
++
++	ret = kstrtou32(buf, 0, &cmd);
++	if (ret)
++		return ret;
++
++	if (cmd > IPTS_FEEDBACK_CMD_TYPE_HARD_RESET)
++		return -EINVAL;
++
++	/*
++	 * The HID2ME buffer is shared with the feature requests.
++	 */
++	ret = mutex_lock_interruptible(&ipts->feature_lock);
++	if (ret)
++		return ret;
++
++	if (READ_ONCE(ipts->hid_active))
++		ret = ipts_control_hid2me_feedback(ipts, cmd, IPTS_FEEDBACK_DATA_TYPE_VENDOR,
++						   NULL, 0);
++	else
++		ret = -ENODEV;
++
++	mutex_unlock(&ipts->feature_lock);
++
++	dev_info(dev, "Sensor command %u: %d\n", cmd, ret);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_WO(sensor_cmd);
++
+ static int ipts_probe(struct mei_cl_device *cldev, const struct mei_cl_device_id *id)
+ {
+ 	int ret = 0;
+@@ -76,6 +116,10 @@ static int ipts_probe(struct mei_cl_device *cldev, const struct mei_cl_device_id
+ 		return ret;
+ 	}
+ 
++	ret = device_create_file(&cldev->dev, &dev_attr_sensor_cmd);
++	if (ret)
++		dev_warn(&cldev->dev, "Failed to create sensor_cmd: %d\n", ret);
++
+ 	return 0;
+ }
+ 
+@@ -84,6 +128,8 @@ static void ipts_remove(struct mei_cl_device *cldev)
+ 	int ret = 0;
+ 	struct ipts_context *ipts = mei_cldev_get_drvdata(cldev);
+ 
++	device_remove_file(&cldev->dev, &dev_attr_sensor_cmd);
++
+ 	ret = ipts_control_stop(ipts);
+ 	if (ret)
+ 		dev_err(&cldev->dev, "Failed to stop IPTS: %d\n", ret);
+-- 
+2.55.0
+

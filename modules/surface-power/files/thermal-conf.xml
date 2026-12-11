@@ -1,0 +1,60 @@
+<?xml version="1.0"?>
+<!--
+  thermald configuration for SurfaceOS.
+
+  Based on linux-surface contrib/thermald/surface_pro_7 (passive trip on the
+  CPU package at 65 C, cooled through RAPL first). The Surface Pro 7 i3/i5
+  are fanless and the chassis is the heatsink, so the package temperature is
+  held where the back of the tablet stays comfortable to hold. Only applies
+  to the listed products; on anything else thermald keeps its defaults.
+-->
+<ThermalConfiguration>
+<Platform>
+	<Name>Surface Pro 7</Name>
+	<ProductName>Surface Pro 7</ProductName>
+	<Preference>QUIET</Preference>
+	<ThermalZones>
+		<ThermalZone>
+			<Type>cpu</Type>
+			<TripPoints>
+				<TripPoint>
+					<SensorType>x86_pkg_temp</SensorType>
+					<Temperature>65000</Temperature>
+					<type>passive</type>
+					<ControlType>SEQUENTIAL</ControlType>
+					<CoolingDevice>
+						<index>1</index>
+						<type>rapl_controller</type>
+						<influence>100</influence>
+						<SamplingPeriod>10</SamplingPeriod>
+					</CoolingDevice>
+				</TripPoint>
+			</TripPoints>
+		</ThermalZone>
+	</ThermalZones>
+</Platform>
+<Platform>
+	<Name>Surface Laptop 3</Name>
+	<ProductName>Surface Laptop 3</ProductName>
+	<Preference>QUIET</Preference>
+	<ThermalZones>
+		<ThermalZone>
+			<Type>cpu</Type>
+			<TripPoints>
+				<TripPoint>
+					<SensorType>x86_pkg_temp</SensorType>
+					<Temperature>75000</Temperature>
+					<type>passive</type>
+					<ControlType>SEQUENTIAL</ControlType>
+					<CoolingDevice>
+						<index>1</index>
+						<type>rapl_controller</type>
+						<influence>100</influence>
+						<SamplingPeriod>10</SamplingPeriod>
+					</CoolingDevice>
+				</TripPoint>
+			</TripPoints>
+		</ThermalZone>
+	</ThermalZones>
+</Platform>
+</ThermalConfiguration>

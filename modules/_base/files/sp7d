@@ -1,0 +1,174 @@
+#!/system/bin/sh
+# sp7d - SurfaceOS root helper.
+#
+# Surface Center is an ordinary app. It asks for privileged things by
+# writing a file into its own external files directory:
+#
+#   <app files>/requests/<action>     content = argument (may be empty)
+#
+# sp7d watches that directory (inotifyd: no polling), runs the request and
+# writes progress to <app files>/status/<action> as key=value lines:
+#   state=idle|checking|available|downloading|verifying|installing|done|error
+#   progress=0..100   message=...   (plus action specific keys)
+#
+# Actions: check-update, install-update, cancel-update, launcher, linger,
+# profile, wifi-country, reboot, reboot-windows, bootmenu.
+PATH=/system/bin:/system/xbin:/vendor/bin:/system/vendor/bin:$PATH
+PKG=io.surfaceos.center
+APPDIR=/data/media/0/Android/data/$PKG/files
+REQ=$APPDIR/requests
+ST=$APPDIR/status
+OTA=/data/ota_package
+CACERTS=/system/etc/security/cacerts
+
+log() { echo "sp7d: $*" > /dev/kmsg 2>/dev/null; }
+
+owner() { stat -c %u:%g "$APPDIR" 2>/dev/null; }
+
+# status ACTION key=value...
+status() {
+	local a=$1 f tmp
+	shift
+	mkdir -p "$ST"
+	f=$ST/$a; tmp=$f.tmp
+	{ for kv in "$@"; do echo "$kv"; done; echo "time=$(date +%s)"; } > "$tmp"
+	chown "$(owner)" "$tmp" 2>/dev/null; chmod 0664 "$tmp"
+	mv -f "$tmp" "$f"
+}
+
+fetch() { # URL OUT [extra curl args]
+	local url=$1 out=$2; shift 2
+	curl -fsSL --retry 5 --retry-delay 5 --connect-timeout 20 --capath $CACERTS "$@" -o "$out" "$url" && return 0
+	# Some builds of curl cannot read Android's cert store. The payload is
+	# RSA-signed and update_engine refuses anything we did not sign, so a
+	# transport without TLS verification cannot install a forged update.
+	curl -fsSL --retry 5 --retry-delay 5 --connect-timeout 20 -k "$@" -o "$out" "$url"
+}
+
+feed_url() {
+	local u
+	u=$(getprop persist.sys.sp7.ota_url)
+	[ -n "$u" ] || u=$(getprop ro.surfaceos.ota_url)
+	echo "$u"
+}
+
+kv() { sed -n "s/^$1=//p" "$2" | head -1; }
+
+check_update() {
+	local url cur new dt
+	url=$(feed_url)
+	[ -n "$url" ] || { status update state=error "message=This build has no update feed"; return 1; }
+	status update state=checking progress=0
+	mkdir -p $OTA
+	if ! fetch "$url" $OTA/ota.txt.new; then
+		status update state=error "message=Could not reach the update server"
+		return 1
+	fi
+	mv -f $OTA/ota.txt.new $OTA/ota.txt
+	cur=$(getprop ro.build.date.utc)
+	dt=$(kv datetime $OTA/ota.txt)
+	new=$(kv version $OTA/ota.txt)
+	if [ -z "$(getprop ro.boot.slot_suffix)" ]; then
+		status update state=error "latest=$new" "message=This install has no A/B slots. Install $new from the ISO once; later updates install here."
+		return 1
+	fi
+	if [ "${dt:-0}" -gt "${cur:-0}" ] 2>/dev/null; then
+		status update state=available "latest=$new" "current=$(getprop ro.surfaceos.version)" \
+			"size=$(kv payload_size $OTA/ota.txt)" "notes=$(kv notes_url $OTA/ota.txt)"
+	else
+		status update state=uptodate "latest=$new" "current=$(getprop ro.surfaceos.version)"
+	fi
+}
+
+install_update() {
+	local total got=0 n=0 url size sum f new free
+	[ -s $OTA/ota.txt ] || check_update || return 1
+	new=$(kv version $OTA/ota.txt)
+	total=$(kv payload_size $OTA/ota.txt)
+	free=$(df -k /data | awk 'NR==2 {print $4 * 1024}')
+	if [ "${free:-0}" -lt $(( total + 500000000 )) ] 2>/dev/null; then
+		status update state=error "message=Not enough free space: the update needs $(( total / 1048576 + 500 )) MB"
+		return 1
+	fi
+	echo $$ > $OTA/sp7d.pid
+	rm -f $OTA/payload.bin
+	# Parts are downloaded one at a time, checked, appended and deleted, so
+	# the peak extra space is one part (<2 GB) on top of the payload.
+	sed -n 's/^part=//p' $OTA/ota.txt > $OTA/parts
+	while read -r url size sum; do
+		n=$((n + 1)); f=$OTA/part.$n
+		status update state=downloading progress=$(( got * 100 / total )) "latest=$new" "message=Downloading part $n"
+		( fetch "$url" "$f" -C - ) &
+		local cpid=$!
+		while kill -0 $cpid 2>/dev/null; do
+			sleep 2
+			[ -e $OTA/cancel ] && { kill $cpid; rm -f $OTA/cancel "$f"; status update state=idle "message=Cancelled"; return 1; }
+			local now=$(( got + $(stat -c %s "$f" 2>/dev/null || echo 0) ))
+			status update state=downloading progress=$(( now * 100 / total )) "latest=$new" "message=Downloading part $n"
+		done
+		wait $cpid || { status update state=error "message=Download failed (part $n)"; return 1; }
+		status update state=verifying progress=$(( got * 100 / total )) "message=Checking part $n"
+		[ "$(sha256sum "$f" | cut -d' ' -f1)" = "$sum" ] || {
+			rm -f "$f"; status update state=error "message=Part $n is corrupt; try again"; return 1; }
+		cat "$f" >> $OTA/payload.bin && rm -f "$f"
+		got=$(( got + size ))
+	done < $OTA/parts
+	status update state=verifying progress=100 "message=Checking the whole update"
+	[ "$(sha256sum $OTA/payload.bin | cut -d' ' -f1)" = "$(kv payload_sha256 $OTA/ota.txt)" ] || {
+		status update state=error "message=The update is corrupt; try again"; return 1; }
+	chown system:cache $OTA/payload.bin 2>/dev/null; chmod 0644 $OTA/payload.bin
+	sed -n 's/^header_//p' $OTA/ota.txt > $OTA/payload_properties.txt
+	status update state=installing progress=0 "latest=$new" "message=Installing into the other slot"
+	update_engine_client --update --payload=file://$OTA/payload.bin \
+		--headers="$(cat $OTA/payload_properties.txt)" > /dev/null 2>&1 || {
+		status update state=error "message=update_engine refused the update (see logcat -s update_engine)"; return 1; }
+	# --follow prints "... status=UPDATE_STATUS_FINALIZING progress=0.43"
+	update_engine_client --follow 2>&1 | tee $OTA/follow.log | while read -r line; do
+		case "$line" in
+		*UPDATE_STATUS_DOWNLOADING*|*UPDATE_STATUS_FINALIZING*)
+			p=$(echo "$line" | sed -n 's/.*progress=\([0-9.]*\).*/\1/p')
+			p=${p:-0}; p=$(echo "$p" | awk '{printf "%d", $1 * 100}')
+			case "$line" in *FINALIZING*) msg="Finishing" ;; *) msg="Installing into the other slot" ;; esac
+			status update state=installing progress=$p "latest=$new" "message=$msg" ;;
+		esac
+	done
+	if grep -q UPDATED_NEED_REBOOT $OTA/follow.log; then
+		rm -f $OTA/payload.bin
+		status update state=done progress=100 "latest=$new" "message=Restart to finish"
+	else
+		status update state=error "message=Install failed (see logcat -s update_engine)"
+	fi
+	rm -f $OTA/sp7d.pid
+}
+
+handle() { # ACTION FILE
+	local a=$1 arg
+	arg=$(head -c 256 "$2" 2>/dev/null | tr -d '\r\n')
+	rm -f "$2"
+	log "request $a ${arg:+($arg)}"
+	case "$a" in
+	check-update) check_update ;;
+	install-update) [ -e $OTA/sp7d.pid ] && kill -0 "$(cat $OTA/sp7d.pid)" 2>/dev/null || install_update & ;;
+	cancel-update) touch $OTA/cancel; update_engine_client --cancel >/dev/null 2>&1 ;;
+	launcher|linger|profile|wifi-country|bootmenu)
+		out=$(/vendor/bin/sp7ctl "$a" $arg 2>&1); status "$a" "result=$?" "message=$out" ;;
+	reboot) svc power reboot ;;
+	reboot-windows) out=$(/vendor/bin/sp7ctl reboot-windows 2>&1) || status reboot-windows result=1 "message=$out" ;;
+	*) log "unknown request $a" ;;
+	esac
+}
+
+# Wait for the app's directory (created on its first start), then watch.
+while :; do
+	if [ -d "$APPDIR" ]; then
+		mkdir -p "$REQ" "$ST"
+		chown "$(owner)" "$REQ" "$ST"; chmod 0775 "$REQ" "$ST"
+		for f in "$REQ"/*; do [ -f "$f" ] && handle "${f##*/}" "$f"; done
+		# w = closed after write, y = moved in
+		inotifyd - "$REQ:wy" | while read -r ev dir name; do
+			[ -f "$REQ/$name" ] && case "$name" in *.tmp) ;; *) handle "$name" "$REQ/$name" ;; esac
+		done
+	fi
+	# the app is not installed/started yet, or the watch died
+	sleep 60
+done

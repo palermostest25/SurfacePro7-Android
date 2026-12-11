@@ -1,0 +1,22 @@
+#!/system/bin/sh
+# sp7-wifi: runs once after boot.
+# Regulatory country: a tablet without a SIM never learns its country, so
+# the AX201 stays in the "world" domain (00): 5 GHz channels 52-144 are
+# passive-scan only, 12/13 are off, and many 5 GHz routers are found late or
+# not at all. We set the country explicitly: persist.sys.sp7.wifi_country,
+# or else the region of the system locale (en-AU -> AU).
+PATH=/system/bin:/vendor/bin:/system/vendor/bin
+cc=$(getprop persist.sys.sp7.wifi_country)
+if [ -z "$cc" ]; then
+	loc=$(getprop persist.sys.locale)
+	cc=$(echo "${loc##*-}" | tr a-z A-Z)
+	case "$cc" in [A-Z][A-Z]) ;; *) cc="" ;; esac
+fi
+if [ -n "$cc" ]; then
+	# Wi-Fi may still be starting
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		cmd wifi force-country-code enabled "$cc" >/dev/null 2>&1 && break
+		sleep 3
+	done
+	echo "sp7-wifi: country $cc" > /dev/kmsg
+fi

@@ -1,0 +1,9 @@
+<!-- Cool the CPU through RAPL (power limit) first: it costs the least
+     performance per degree. From linux-surface contrib/thermald. -->
+<CoolingDeviceOrder>
+	<CoolingDevice>rapl_controller</CoolingDevice>
+	<CoolingDevice>intel_pstate</CoolingDevice>
+	<CoolingDevice>intel_powerclamp</CoolingDevice>
+	<CoolingDevice>cpufreq</CoolingDevice>
+	<CoolingDevice>Processor</CoolingDevice>
+</CoolingDeviceOrder>

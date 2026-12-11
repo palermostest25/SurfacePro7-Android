@@ -1,0 +1,37 @@
+name: Build from source (self-hosted)
+
+# Optional. Builds BlissOS from source on your own machine (label it
+# "bliss-builder"; it needs ~64 GB RAM and ~500 GB disk), then applies the
+# SurfaceOS modules exactly like the normal build. Artifacts only; publish
+# by hand if you want devices to get it.
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: BlissOS variant
+        type: choice
+        options: [vanilla, gapps, foss]
+        default: vanilla
+      branch:
+        description: BlissOS manifest branch
+        default: xylobium-x86
+
+jobs:
+  build:
+    runs-on: [self-hosted, linux, x64, bliss-builder]
+    timeout-minutes: 1440
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BLISS_BUILD_VARIANT: ${{ inputs.variant }}
+          BLISS_MANIFEST_BRANCH: ${{ inputs.branch }}
+        run: source-build/build.sh "${BLISS_SRC:-$HOME/bliss}" --work "${SURFACEOS_WORK:-$HOME/surfaceos-work}" --out out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: surfaceos-source-build
+          path: out/release/
+          compression-level: 0
+          retention-days: 7

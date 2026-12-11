@@ -1,0 +1,7 @@
+# SurfaceOS: touch-friendly boot menu (rEFInd) in front of BlissOS' GRUB
+---
+type:       "job"
+name:       "surfaceos"
+interface:  "python"
+requiredModules: [ ]
+script:     "main.py"

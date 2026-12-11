@@ -1,0 +1,63 @@
+# SurfaceOS base services (/vendor/etc/init/surfaceos.rc)
+#
+# Everything here runs in the "su" domain of the userdebug build. BlissOS
+# boots SELinux-permissive; see docs/SECURITY.md.
+
+on post-fs-data
+    mkdir /data/vendor/surfaceos 0775 system system
+    mkdir /data/vendor/surfaceos/requests 0770 system system
+
+# ------------------------------------------------------------ power / sleep
+# One-shot tunables, then the AC/battery follower. Restarted whenever
+# thermald (re)starts, because thermald rewrites PL1 when it starts.
+service sp7-power /vendor/bin/sp7-power daemon
+    class late_start
+    user root
+    group root system wakelock
+    seclabel u:r:su:s0
+    disabled
+
+service sp7-power-boot /vendor/bin/sp7-power boot
+    user root
+    group root system
+    seclabel u:r:su:s0
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start sp7-power-boot
+    start sp7-power
+
+on property:init.svc.thermal-daemon=running && property:sys.boot_completed=1
+    restart sp7-power
+
+# Hybrid sleep. DisplayPowerController sets debug.tracing.screen_state for
+# the built-in display: 1 = off, 2 = on, 3/4 = doze.
+on property:debug.tracing.screen_state=1 && property:sys.boot_completed=1
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power screen-off
+
+on property:debug.tracing.screen_state=2 && property:sys.boot_completed=1
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power screen-on
+
+# Settings changed from Surface Center / sp7ctl take effect at once
+on property:persist.sys.sp7.pl1_ac_w=*
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power apply
+on property:persist.sys.sp7.pl1_bat_w=*
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power apply
+on property:persist.sys.sp7.epp_ac=*
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power apply
+on property:persist.sys.sp7.epp_bat=*
+    exec_background u:r:su:s0 root root -- /vendor/bin/sp7-power apply
+
+# ------------------------------------------------------------ root helper
+# sp7d executes requests the (unprivileged) Surface Center app drops into
+# its own files directory: update install, launcher, reboot to Windows.
+service sp7d /vendor/bin/sp7d
+    class late_start
+    user root
+    group root system media_rw sdcard_rw
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start sp7d

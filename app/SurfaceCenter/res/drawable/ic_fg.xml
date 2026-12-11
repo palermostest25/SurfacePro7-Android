@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- a tablet with a kickstand, on the 108dp adaptive icon grid -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="@color/icon_fg"
+        android:pathData="M34,38h40a4,4 0 0 1 4,4v24a4,4 0 0 1 -4,4h-40a4,4 0 0 1 -4,-4v-24a4,4 0 0 1 4,-4zM36,44v20h36v-20z"/>
+    <path android:fillColor="@color/icon_fg"
+        android:pathData="M48,72h12l2,4h-16z"/>
+</vector>

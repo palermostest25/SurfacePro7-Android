@@ -1,0 +1,240 @@
+From 15578c2e06f43dfd6679ec8a210315b38cf7c28a Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Wed, 30 Sep 2026 18:15:48 +0300
+Subject: [PATCH] daemon: lift contacts when the sensor stalls mid-touch
+
+After a long suspend the Surface Pro 7 sensor (ME) can pause its frame
+stream in the middle of a tap for 0.4-2 s: ~19 frames, silence, then the
+~10 frames that carry the lift. iptsd only sends the lift when those
+arrive, so every tap becomes a long press (repeated keys, backspace
+deleting several characters). Healthy taps are one continuous burst with
+frames at most 12 ms apart, and a still finger keeps the stream going.
+
+While a contact is down, the runner now polls the hidraw device with a
+timeout (Touchscreen.LiftTimeout, default 100 ms, 0 disables) and the
+daemon lifts all contacts when it expires. When no finger is down it
+still blocks in read(), so an idle iptsd does not wake up.
+
+Tested on the SP7 (healthy state): 21 taps single, a 3.3 s hold stays
+down, touch-down latency unchanged (~120 ms from first frame, as before).
+The stalled state itself is not tested yet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DcMyR1Qfsd9BDCisAZP28E
+---
+ etc/iptsd.conf                   |  8 ++++++++
+ src/apps/daemon/daemon.hpp       | 22 ++++++++++++++++++++++
+ src/apps/daemon/touch.hpp        | 13 +++++++++++++
+ src/core/generic/application.hpp | 15 +++++++++++++++
+ src/core/generic/config.hpp      |  1 +
+ src/core/linux/config-loader.hpp |  1 +
+ src/core/linux/device/hidraw.hpp | 17 +++++++++++++++++
+ src/core/linux/runner.hpp        |  7 +++++++
+ src/hid/device.hpp               | 12 ++++++++++++
+ 9 files changed, 96 insertions(+)
+
+diff --git a/etc/iptsd.conf b/etc/iptsd.conf
+index 140fb2b..454d84a 100644
+--- a/etc/iptsd.conf
++++ b/etc/iptsd.conf
+@@ -29,6 +29,14 @@
+ ##
+ # Overshoot = 0.5
+ 
++##
++## Lift all contacts if no frame arrives for this many milliseconds while a finger is down.
++## The sensor streams frames while it sees a contact; without this, a sensor that stalls
++## mid-touch keeps the contact down until it resumes (a long press).
++## 0 disables the timeout.
++##
++# LiftTimeout = 100
++
+ [Touchpad]
+ ##
+ ## Disables the touchpad. No data will be processed.
+diff --git a/src/apps/daemon/daemon.hpp b/src/apps/daemon/daemon.hpp
+index 5a633fd..7d2d741 100644
+--- a/src/apps/daemon/daemon.hpp
++++ b/src/apps/daemon/daemon.hpp
+@@ -68,6 +68,28 @@ public:
+ 		m_touch->update(contacts);
+ 	}
+ 
++	[[nodiscard]] i32 timeout() const override
++	{
++		if (!m_touch.has_value() || !m_touch->active())
++			return -1;
++
++		if (m_config.touchscreen_lift_timeout <= 0)
++			return -1;
++
++		return m_config.touchscreen_lift_timeout;
++	}
++
++	void on_timeout() override
++	{
++		// The sensor streams frames for as long as it sees a finger. After a long
++		// suspend it can pause mid-touch for up to 2 s, and the lift would only be
++		// sent once it resumes, which Android turns into a long press.
++		spdlog::debug("No touch data for {} ms, lifting all contacts",
++		              m_config.touchscreen_lift_timeout);
++
++		m_touch->release();
++	}
++
+ 	void on_button(const ipts::samples::Button &button) override
+ 	{
+ 		if (!m_touch.has_value())
+diff --git a/src/apps/daemon/touch.hpp b/src/apps/daemon/touch.hpp
+index 0ea9485..3383217 100644
+--- a/src/apps/daemon/touch.hpp
++++ b/src/apps/daemon/touch.hpp
+@@ -179,6 +179,19 @@ public:
+ 		m_lift.clear();
+ 	}
+ 
++	/*!
++	 * Lifts all contacts without disabling the touch device.
++	 */
++	void release()
++	{
++		this->lift_all();
++		this->sync();
++
++		m_current.clear();
++		m_last.clear();
++		m_lift.clear();
++	}
++
+ 	/*!
+ 	 * Enables the touch device.
+ 	 */
+diff --git a/src/core/generic/application.hpp b/src/core/generic/application.hpp
+index 1734e9d..3df4cd7 100644
+--- a/src/core/generic/application.hpp
++++ b/src/core/generic/application.hpp
+@@ -122,6 +122,21 @@ public:
+ 	 */
+ 	virtual void on_stop() {};
+ 
++	/*!
++	 * How long the runner may wait for the next report before calling on_timeout().
++	 *
++	 * @return The timeout in milliseconds, or a negative value to wait forever.
++	 */
++	[[nodiscard]] virtual i32 timeout() const
++	{
++		return -1;
++	}
++
++	/*!
++	 * For running application specific code when no report arrived within timeout().
++	 */
++	virtual void on_timeout() {};
++
+ protected:
+ 	/*!
+ 	 * For replacing the parsing step of the data with application
+diff --git a/src/core/generic/config.hpp b/src/core/generic/config.hpp
+index f16553d..2ee14b2 100644
+--- a/src/core/generic/config.hpp
++++ b/src/core/generic/config.hpp
+@@ -29,6 +29,7 @@ public:
+ 	bool touchscreen_disable_on_palm = false;
+ 	bool touchscreen_disable_on_stylus = false;
+ 	f64 touchscreen_overshoot = 0.5;
++	i32 touchscreen_lift_timeout = 100;
+ 
+ 	// [Touchpad]
+ 	bool touchpad_disable = false;
+diff --git a/src/core/linux/config-loader.hpp b/src/core/linux/config-loader.hpp
+index 8ffd944..fab3580 100644
+--- a/src/core/linux/config-loader.hpp
++++ b/src/core/linux/config-loader.hpp
+@@ -156,6 +156,7 @@ private:
+ 		this->get(ini, "Touchscreen", "DisableOnPalm", m_config.touchscreen_disable_on_palm);
+ 		this->get(ini, "Touchscreen", "DisableOnStylus", m_config.touchscreen_disable_on_stylus);
+ 		this->get(ini, "Touchscreen", "Overshoot", m_config.touchscreen_overshoot);
++		this->get(ini, "Touchscreen", "LiftTimeout", m_config.touchscreen_lift_timeout);
+ 
+ 		this->get(ini, "Touchpad", "Disable", m_config.touchpad_disable);
+ 		this->get(ini, "Touchpad", "DisableOnPalm", m_config.touchpad_disable_on_palm);
+diff --git a/src/core/linux/device/hidraw.hpp b/src/core/linux/device/hidraw.hpp
+index a1e1cee..ef6f7dd 100644
+--- a/src/core/linux/device/hidraw.hpp
++++ b/src/core/linux/device/hidraw.hpp
+@@ -15,6 +15,7 @@
+ #include <gsl/gsl>
+ 
+ #include <linux/hidraw.h>
++#include <poll.h>
+ 
+ #include <filesystem>
+ 
+@@ -102,6 +103,22 @@ public:
+ 		return syscalls::read(m_fd, buffer);
+ 	}
+ 
++	/*!
++	 * Waits until a report can be read.
++	 *
++	 * @param[in] timeout How long to wait in milliseconds.
++	 * @return false if the timeout expired before a report arrived.
++	 */
++	bool wait(const i32 timeout) override
++	{
++		struct pollfd pfd {m_fd, POLLIN, 0};
++
++		// Hangups and device errors count as readable, so the following read reports them.
++		// A signal (-1, EINTR) counts as a timeout, so the runner gets to check whether it
++		// should stop instead of blocking in read().
++		return ::poll(&pfd, 1, timeout) > 0;
++	}
++
+ 	/*!
+ 	 * Gets the data of a HID feature report.
+ 	 *
+diff --git a/src/core/linux/runner.hpp b/src/core/linux/runner.hpp
+index 83aef4a..4f000ae 100644
+--- a/src/core/linux/runner.hpp
++++ b/src/core/linux/runner.hpp
+@@ -140,6 +140,13 @@ public:
+ 			}
+ 
+ 			try {
++				const i32 timeout = m_application->timeout();
++
++				if (timeout >= 0 && !m_device->wait(timeout)) {
++					m_application->on_timeout();
++					continue;
++				}
++
+ 				const usize size = m_device->read(m_buffer);
+ 				const gsl::span<u8> data {m_buffer.data(), size};
+ 
+diff --git a/src/hid/device.hpp b/src/hid/device.hpp
+index 56c5e45..00ccde6 100644
+--- a/src/hid/device.hpp
++++ b/src/hid/device.hpp
+@@ -26,6 +26,18 @@ public:
+ 	virtual gsl::span<u8> raw_descriptor() = 0;
+ 
+ 	virtual usize read(gsl::span<u8> buffer) = 0;
++
++	/*!
++	 * Waits until a report can be read.
++	 *
++	 * @param[in] timeout How long to wait in milliseconds.
++	 * @return false if the timeout expired before a report arrived.
++	 */
++	virtual bool wait(const i32 /* timeout */)
++	{
++		return true;
++	}
++
+ 	virtual void get_feature(gsl::span<u8> report) = 0;
+ 	virtual void set_feature(gsl::span<u8> report) = 0;
+ 
+-- 
+2.55.0
+

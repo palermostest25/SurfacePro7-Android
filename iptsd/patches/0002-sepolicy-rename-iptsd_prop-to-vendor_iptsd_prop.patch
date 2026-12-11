@@ -1,0 +1,63 @@
+From 7df7bd15f5568ecbbfda3a940807cd941681877d Mon Sep 17 00:00:00 2001
+From: PickleHik3 <Yunusp@virtuskuwait.com>
+Date: Sat, 26 Sep 2026 05:25:01 +0300
+Subject: [PATCH] sepolicy: rename iptsd_prop to vendor_iptsd_prop
+
+check_prop_prefix requires vendor property_contexts to use contexts
+prefixed vendor_ (VTS treble property namespace rule).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ android/README.md                  | 2 +-
+ android/sepolicy/iptsd.te          | 4 ++--
+ android/sepolicy/property_contexts | 4 ++--
+ 3 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/android/README.md b/android/README.md
+index 6a695f4..96a2d04 100644
+--- a/android/README.md
++++ b/android/README.md
+@@ -113,7 +113,7 @@ The policy provides:
+ |------|----------|
+ | `iptsd.te` | Domain `iptsd`, type `hidraw_device`, allow rules for hidraw/uinput/config access, process management, property access, `/proc/modules` read |
+ | `file_contexts` | Labels for `/vendor/bin/iptsd*` → `iptsd_exec`, `/dev/hidraw*` → `hidraw_device` |
+-| `property_contexts` | Labels for `vendor.iptsd.*` and `persist.vendor.iptsd.*` → `iptsd_prop` |
++| `property_contexts` | Labels for `vendor.iptsd.*` and `persist.vendor.iptsd.*` → `vendor_iptsd_prop` |
+ 
+ ## Properties
+ 
+diff --git a/android/sepolicy/iptsd.te b/android/sepolicy/iptsd.te
+index adffa54..558c189 100644
+--- a/android/sepolicy/iptsd.te
++++ b/android/sepolicy/iptsd.te
+@@ -17,7 +17,7 @@ init_daemon_domain(iptsd)
+ # hidraw_device is declared by platform public sepolicy (system/sepolicy/public/device.te)
+ 
+ # Define a vendor property type for iptsd
+-vendor_internal_prop(iptsd_prop)
++vendor_internal_prop(vendor_iptsd_prop)
+ 
+ # ---- iptsd-runner needs ----
+ 
+@@ -50,7 +50,7 @@ allow iptsd vendor_data_file:file r_file_perms;
+ # ---- Resume handling ----
+ 
+ # Set/get vendor.iptsd.* and persist.vendor.iptsd.* properties
+-set_prop(iptsd, iptsd_prop)
++set_prop(iptsd, vendor_iptsd_prop)
+ 
+ # Read /proc/modules to detect which IPTS modules (ipts/ithc) are loaded
+ allow iptsd proc_modules:file r_file_perms;
+diff --git a/android/sepolicy/property_contexts b/android/sepolicy/property_contexts
+index 834ad03..ac5975c 100644
+--- a/android/sepolicy/property_contexts
++++ b/android/sepolicy/property_contexts
+@@ -1,3 +1,3 @@
+ # Property contexts for iptsd (Treble-compliant vendor properties)
+-vendor.iptsd.           u:object_r:iptsd_prop:s0
+-persist.vendor.iptsd.   u:object_r:iptsd_prop:s0
++vendor.iptsd.           u:object_r:vendor_iptsd_prop:s0
++persist.vendor.iptsd.   u:object_r:vendor_iptsd_prop:s0
+-- 
+2.55.0
+

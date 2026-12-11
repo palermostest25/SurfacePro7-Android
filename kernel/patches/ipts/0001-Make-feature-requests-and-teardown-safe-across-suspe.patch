@@ -1,0 +1,343 @@
+From 74363d0e59aa73ef0896e10c9a6fb6f65df2694e Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Sun, 27 Sep 2026 09:22:22 +0300
+Subject: [PATCH] Make feature requests and teardown safe across suspend
+
+On every suspend the MEI bus removes its clients, so the driver goes
+through remove/probe on each sleep cycle. Several paths did not survive
+that reliably:
+
+- GET_FEATURES waited up to 30 s in an uninterruptible sleep. A task in
+  that ioctl cannot be frozen, so suspend stalled or was aborted after
+  20 s ("tasks refusing to freeze"), and because hidraw holds its global
+  minors_rwsem across the request, anyone opening a hidraw node (the
+  iptsd runner rescanning) was stuck in D state as well. Use
+  interruptible waits for the lock and the completion: the freezer and
+  signals now get the task out, and the ioctl is restarted afterwards.
+
+- The stop path freed the feature and HID2ME buffers while a request
+  could still be using them. Stop now wakes the waiter and takes
+  feature_lock before freeing; the request re-checks hid_active under the
+  lock. SET_FEATURES shares the HID2ME buffer and now takes the lock too.
+
+- If stopping the receiver reported an error (e.g. a failed flush during
+  suspend), the HID device was never destroyed and stayed registered with
+  a driver_data pointer into the freed context. Always tear down fully.
+
+- A failed probe left the receiver thread running on freed memory.
+
+- The receiver runs before the HID device exists or is bound, which
+  logged "Failed to process buffer: -16" for every frame after resume and
+  could pass an ERR_PTR to hid_input_report(). Publish ipts->hid only
+  when valid and drop reports quietly until hid-generic is bound.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QrYmdc3VETFBgxdyiPY5Y2
+---
+ src/control.c | 42 +++++++++++++++++++++++--------
+ src/eds2.c    | 69 +++++++++++++++++++++++++++++++++++++++++++++------
+ src/hid.c     | 51 ++++++++++++++++++++++++++++---------
+ src/main.c    |  7 ++++++
+ 4 files changed, 138 insertions(+), 31 deletions(-)
+
+diff --git a/src/control.c b/src/control.c
+index 9917417..df6d10b 100644
+--- a/src/control.c
++++ b/src/control.c
+@@ -5,11 +5,13 @@
+  * Linux driver for Intel Precise Touch & Stylus
+  */
+ 
++#include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/dev_printk.h>
+ #include <linux/errno.h>
+ #include <linux/kernel.h>
+ #include <linux/kthread.h>
++#include <linux/mutex.h>
+ #include <linux/types.h>
+ 
+ #include "context.h"
+@@ -397,31 +399,49 @@ static int _ipts_control_stop(struct ipts_context *ipts)
+ 	ipts_hid_disable(ipts);
+ 	dev_info(ipts->dev, "Stopping IPTS\n");
+ 
++	/*
++	 * Wake up a pending GET_FEATURES request and wait until it (and any other HID2ME
++	 * request) has left, because it uses buffers that are freed below. The barrier pairs
++	 * with the one in ipts_eds2_get_feature().
++	 */
++	smp_mb();
++	complete_all(&ipts->feature_event);
++
++	mutex_lock(&ipts->feature_lock);
++	mutex_unlock(&ipts->feature_lock);
++
++	/*
++	 * The receiver thread has exited even if this reports an error (it is the return value
++	 * of the thread, e.g. a failed flush during suspend). Always release the resources, so
++	 * that the device is not left half torn down.
++	 */
+ 	ret = ipts_receiver_stop(ipts);
+-	if (ret) {
++	if (ret)
+ 		dev_err(ipts->dev, "Failed to stop receiver: %d\n", ret);
+-		return ret;
+-	}
+ 
+ 	ipts_resources_free(&ipts->resources);
+-	return 0;
++	return ret;
+ }
+ 
+ int ipts_control_stop(struct ipts_context *ipts)
+ {
+ 	int ret = 0;
++	int err = 0;
+ 
++	/*
++	 * This runs on every suspend (the MEI bus removes its clients) and the driver context
++	 * is freed afterwards. The HID device must be destroyed even if stopping the receiver
++	 * reported an error, or it would stay registered with a dangling driver_data pointer.
++	 */
+ 	ret = _ipts_control_stop(ipts);
+-	if (ret)
+-		return ret;
+ 
+-	ret = ipts_hid_free(ipts);
+-	if (ret) {
+-		dev_err(ipts->dev, "Failed to free HID device: %d\n", ret);
+-		return ret;
++	err = ipts_hid_free(ipts);
++	if (err) {
++		dev_err(ipts->dev, "Failed to free HID device: %d\n", err);
++		return err;
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ int ipts_control_restart(struct ipts_context *ipts)
+diff --git a/src/eds2.c b/src/eds2.c
+index a846f66..97b37ba 100644
+--- a/src/eds2.c
++++ b/src/eds2.c
+@@ -57,33 +57,72 @@ int ipts_eds2_get_descriptor(struct ipts_context *ipts, u8 **desc_buffer, size_t
+ static int ipts_eds2_get_feature(struct ipts_context *ipts, u8 *buffer, size_t size, u8 report_id,
+ 				 enum ipts_feedback_data_type type)
+ {
++	long timeout = 0;
+ 	int ret = 0;
+ 
+-	struct ipts_buffer feature = ipts->resources.feature;
+-	struct ipts_data_buffer *response = (struct ipts_data_buffer *)feature.address;
++	struct ipts_data_buffer *response = NULL;
+ 
+-	mutex_lock(&ipts->feature_lock);
++	/*
++	 * Everything below may sleep for a long time. Use interruptible waits, so that the
++	 * freezer and signals can get the calling task out of here. An uninterruptible wait
++	 * blocks the freezer (suspend is aborted after 20 seconds), and since hidraw holds its
++	 * global lock during the request, it also blocks everyone who opens any hidraw device.
++	 */
++	ret = mutex_lock_interruptible(&ipts->feature_lock);
++	if (ret)
++		return ret;
++
++	reinit_completion(&ipts->feature_event);
++
++	/*
++	 * ipts_control_stop() disables the HID interface, wakes up the waiter and then takes
++	 * this lock to wait for it, before it frees the buffers. Check again now that we hold
++	 * the lock. The barrier pairs with the one in ipts_control_stop(): Either we see that
++	 * the interface is disabled, or the stop path completes the event after we reset it.
++	 */
++	smp_mb();
++	if (!READ_ONCE(ipts->hid_active)) {
++		ret = -ENODEV;
++		goto out;
++	}
++
++	response = (struct ipts_data_buffer *)ipts->resources.feature.address;
+ 
+ 	memset(buffer, 0, size);
+ 	buffer[0] = report_id;
+ 
+-	reinit_completion(&ipts->feature_event);
+-
+ 	ret = ipts_control_hid2me_feedback(ipts, IPTS_FEEDBACK_CMD_TYPE_NONE, type, buffer, size);
+ 	if (ret) {
+ 		dev_err(ipts->dev, "Failed to send hid2me feedback: %d\n", ret);
+ 		goto out;
+ 	}
+ 
+-	ret = wait_for_completion_timeout(&ipts->feature_event,
+-					  msecs_to_jiffies(GET_FEATURES_TIMEOUT));
++	timeout = wait_for_completion_interruptible_timeout(&ipts->feature_event,
++							    msecs_to_jiffies(GET_FEATURES_TIMEOUT));
+ 
+-	if (ret == 0) {
++	if (timeout < 0) {
++		/*
++		 * -ERESTARTSYS: The freezer or a signal interrupted us. The syscall is restarted
++		 * (and the request sent again) if the task continues and the device still exists.
++		 */
++		ret = timeout;
++		goto out;
++	}
++
++	if (timeout == 0) {
+ 		dev_warn(ipts->dev, "GET_FEATURES timed out!\n");
+ 		ret = -ETIMEDOUT;
+ 		goto out;
+ 	}
+ 
++	/*
++	 * ipts_control_stop() wakes us up when the device goes away.
++	 */
++	if (!READ_ONCE(ipts->hid_active)) {
++		ret = -ENODEV;
++		goto out;
++	}
++
+ 	if (response->size > size) {
+ 		ret = -ETOOSMALL;
+ 		goto out;
+@@ -102,12 +141,26 @@ static int ipts_eds2_set_feature(struct ipts_context *ipts, u8 *buffer, size_t s
+ {
+ 	int ret = 0;
+ 
++	/*
++	 * The HID2ME buffer is shared with GET_FEATURES, so this has to be serialized as well.
++	 */
++	ret = mutex_lock_interruptible(&ipts->feature_lock);
++	if (ret)
++		return ret;
++
++	if (!READ_ONCE(ipts->hid_active)) {
++		ret = -ENODEV;
++		goto out;
++	}
++
+ 	buffer[0] = report_id;
+ 
+ 	ret = ipts_control_hid2me_feedback(ipts, IPTS_FEEDBACK_CMD_TYPE_NONE, type, buffer, size);
+ 	if (ret)
+ 		dev_err(ipts->dev, "Failed to send hid2me feedback: %d\n", ret);
+ 
++out:
++	mutex_unlock(&ipts->feature_lock);
+ 	return ret;
+ }
+ 
+diff --git a/src/hid.c b/src/hid.c
+index 0c61d91..d6b69f1 100644
+--- a/src/hid.c
++++ b/src/hid.c
+@@ -160,6 +160,8 @@ static int ipts_hid_handle_get_features(struct ipts_context *ipts, struct ipts_d
+ 
+ int ipts_hid_input_data(struct ipts_context *ipts, struct ipts_data_buffer *buffer)
+ {
++	int ret = 0;
++
+ 	if (!READ_ONCE(ipts->hid_active))
+ 		return -ENODEV;
+ 
+@@ -168,9 +170,26 @@ int ipts_hid_input_data(struct ipts_context *ipts, struct ipts_data_buffer *buff
+ 
+ 	switch (buffer->type) {
+ 	case IPTS_DATA_TYPE_FRAME:
+-		return ipts_hid_handle_frame(ipts, buffer);
+ 	case IPTS_DATA_TYPE_HID:
+-		return ipts_hid_handle_hid(ipts, buffer);
++		/*
++		 * During startup the receiver runs before the HID device has been created and
++		 * bound to a driver (hid_input_report() returns -EBUSY while hid-generic probes,
++		 * and -ENODEV before that).
++		 * Nobody can consume input yet, so drop the report quietly instead of logging an
++		 * error for every frame.
++		 */
++		if (!READ_ONCE(ipts->hid))
++			return 0;
++
++		if (buffer->type == IPTS_DATA_TYPE_FRAME)
++			ret = ipts_hid_handle_frame(ipts, buffer);
++		else
++			ret = ipts_hid_handle_hid(ipts, buffer);
++
++		if (ret == -EBUSY || ret == -ENODEV)
++			return 0;
++
++		return ret;
+ 	case IPTS_DATA_TYPE_GET_FEATURES:
+ 		return ipts_hid_handle_get_features(ipts, buffer);
+ 	default:
+@@ -184,28 +203,36 @@ int ipts_hid_init(struct ipts_context *ipts)
+ {
+ 	int ret = 0;
+ 
++	struct hid_device *hid = NULL;
++
+ 	if (ipts->hid)
+ 		return 0;
+ 
+-	ipts->hid = hid_allocate_device();
+-	if (IS_ERR(ipts->hid)) {
+-		int err = PTR_ERR(ipts->hid);
++	/*
++	 * The receiver thread is already running and reads ipts->hid, so only publish the
++	 * device once it is a valid, initialized pointer (not an ERR_PTR).
++	 */
++	hid = hid_allocate_device();
++	if (IS_ERR(hid)) {
++		int err = PTR_ERR(hid);
+ 
+ 		dev_err(ipts->dev, "Failed to allocate HID device: %d\n", err);
+ 		return err;
+ 	}
+ 
+-	ipts->hid->driver_data = ipts;
+-	ipts->hid->dev.parent = ipts->dev;
+-	ipts->hid->ll_driver = &ipts_hid_driver;
++	hid->driver_data = ipts;
++	hid->dev.parent = ipts->dev;
++	hid->ll_driver = &ipts_hid_driver;
+ 
+-	ipts->hid->vendor = ipts->info.vendor;
+-	ipts->hid->product = ipts->info.product;
+-	ipts->hid->group = HID_GROUP_GENERIC;
++	hid->vendor = ipts->info.vendor;
++	hid->product = ipts->info.product;
++	hid->group = HID_GROUP_GENERIC;
+ 
+-	snprintf(ipts->hid->name, sizeof(ipts->hid->name), "IPTS %04X:%04X", ipts->info.vendor,
++	snprintf(hid->name, sizeof(hid->name), "IPTS %04X:%04X", ipts->info.vendor,
+ 		 ipts->info.product);
+ 
++	WRITE_ONCE(ipts->hid, hid);
++
+ 	ret = hid_add_device(ipts->hid);
+ 	if (ret) {
+ 		dev_err(ipts->dev, "Failed to add HID device: %d\n", ret);
+diff --git a/src/main.c b/src/main.c
+index 8c313bb..8ec88ca 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -66,6 +66,13 @@ static int ipts_probe(struct mei_cl_device *cldev, const struct mei_cl_device_id
+ 	ret = ipts_control_start(ipts);
+ 	if (ret) {
+ 		dev_err(&cldev->dev, "Failed to start IPTS: %d\n", ret);
++
++		/*
++		 * The context is freed when probe fails. Stop the receiver thread and free what
++		 * was already set up, instead of leaving them running on freed memory.
++		 */
++		ipts_control_stop(ipts);
++		mei_cldev_disable(cldev);
+ 		return ret;
+ 	}
+ 
+-- 
+2.55.0
+

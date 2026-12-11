@@ -1,0 +1,18 @@
+# SurfaceOS Wi-Fi
+on boot
+    # never unload iwlwifi when Wi-Fi is switched off: reloading it is slow and
+    # is where most "Wi-Fi won't turn on" reports come from
+    setprop wlan.no-unload-driver 1
+
+service sp7-wifi /vendor/bin/sp7-wifi
+    user root
+    group root system wifi
+    seclabel u:r:su:s0
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start sp7-wifi
+
+on property:persist.sys.sp7.wifi_country=*
+    start sp7-wifi

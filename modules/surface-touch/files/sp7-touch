@@ -1,0 +1,41 @@
+#!/system/bin/sh
+# sp7-touch: bring up the Surface touchscreen and pen (run by init at
+# post-fs-data, before the framework starts, so touch works on the lock
+# screen and in setup).
+#  1. load mei-me (Ice Lake iTouch 8086:34E4), ipts and ithc
+#  2. write input device configs (IDC) for the iptsd virtual devices, so
+#     Android treats them as the built-in, rotation-aware touchscreen
+#  3. start iptsd-runner, which finds the IPTS hidraw nodes and supervises
+#     one iptsd per device (and recovers it after suspend)
+PATH=/system/bin:/vendor/bin:/system/vendor/bin
+log() { echo "sp7-touch: $*" > /dev/kmsg; }
+case "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" in Microsoft*) ;; *) exit 0 ;; esac
+[ "$(getprop persist.sys.sp7.touch)" = 0 ] && { log "disabled by persist.sys.sp7.touch=0"; exit 0; }
+
+modprobe -a mei-me ipts ithc 2>/dev/null
+grep -qE '^(ipts|ithc) ' /proc/modules || { log "no ipts/ithc module loaded"; exit 0; }
+
+IDC=/data/system/devices/idc
+mkdir -p $IDC && chown system:system /data/system/devices $IDC && chmod 0775 $IDC
+# wait up to 5 s for the IPTS HID device (MEI client enumeration is async)
+i=0
+while [ $i -lt 50 ]; do
+	ids=$(cat /sys/bus/hid/devices/*/uevent 2>/dev/null | sed -n 's/^HID_ID=.*:0000\(045E\):0000\(....\)$/\1_\2/p' | sort -u)
+	[ -n "$ids" ] && break
+	sleep 0.1; i=$((i + 1))
+done
+for id in $ids; do
+	for kind in Touchscreen Stylus; do
+		f=$IDC/IPTSD_Virtual_${kind}_$id.idc
+		cat > $f <<IDCEOF
+# written by sp7-touch for the iptsd virtual $kind ($id)
+device.internal = 1
+touch.deviceType = touchScreen
+touch.orientationAware = 1
+IDCEOF
+		chmod 0644 $f
+	done
+done
+log "touch devices: ${ids:-none yet}"
+setprop persist.vendor.iptsd.reload_on_resume "$(getprop persist.sys.sp7.touch_reload 0)"
+start iptsd-runner

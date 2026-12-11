@@ -1,0 +1,42 @@
+From 889586146381d0eb3f6990d632e51f84081e94ad Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Sat, 26 Sep 2026 19:47:19 +0300
+Subject: [PATCH] touch: keep singletouch state across unstable frames
+
+process() skipped unstable contacts before clearing reset_singletouch, so a
+single unstable frame emitted BTN_TOUCH 0 while the MT slot stayed alive.
+Android treats BTN_TOUCH 0 as hover, so drags were cut off (and a touch could
+split into several taps). SP7 measurement: 34 false lifts in 7 strokes before,
+0 in 31 contacts after.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01XZmLTz1Bf5vzAG5Q1FRB57
+---
+ src/apps/daemon/touch.hpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/apps/daemon/touch.hpp b/src/apps/daemon/touch.hpp
+index ae1b682..0ea9485 100644
+--- a/src/apps/daemon/touch.hpp
++++ b/src/apps/daemon/touch.hpp
+@@ -273,9 +273,15 @@ private:
+ 
+ 			const usize index = contact.index.value();
+ 
+-			// Ignore unstable changes
+-			if (!contact.stable.value_or(true))
++			// Ignore unstable changes. The contact is still down, so keep the
++			// singletouch state too: resetting it would emit BTN_TOUCH 0 for this
++			// frame, which Android reads as a lift (the gesture is cut off).
++			if (!contact.stable.value_or(true)) {
++				if (index == m_single_index)
++					reset_singletouch = false;
++
+ 				continue;
++			}
+ 
+ 			// Check if the contact is too far outside of the screen.
+ 			bool lift = !contact.valid.value_or(true);
+-- 
+2.55.0
+

@@ -1,0 +1,97 @@
+From d8cd613cf73194330073da82b1fa4de53279a2fd Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Wed, 30 Sep 2026 23:28:06 +0300
+Subject: [PATCH] Add start_cmd module parameter: send a feedback command after
+ every start
+
+On the SP7 the sensor comes back from a long sleep in a degraded state
+(the contact burst is cut at ~19 frames and the lift is only reported on
+the next 0.58 s doze tick). start_cmd=3 sends GOTO_SENSING right after
+ipts_control_start, on every probe, i.e. on every resume, to test whether
+that clears the state. Debug only, not for sp7-resume.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015NsR8TLpPVL9rE35vpG9dZ
+---
+ src/main.c | 48 +++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 37 insertions(+), 11 deletions(-)
+
+diff --git a/src/main.c b/src/main.c
+index af5d98f..be3102d 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -33,19 +33,20 @@ static int ipts_set_dma_mask(struct mei_cl_device *cldev)
+ }
+ 
+ /*
+- * Debug interface: writing an &enum ipts_feedback_cmd_type (e.g. 1 = soft reset,
+- * 3 = goto sensing) sends that command to the sensor through the HID2ME buffer.
++ * Debug: an &enum ipts_feedback_cmd_type (e.g. 1 = soft reset, 3 = goto sensing) to send
++ * to the sensor through the HID2ME buffer right after every start, i.e. on every resume.
++ * 0 sends nothing.
+  */
+-static ssize_t sensor_cmd_store(struct device *dev, struct device_attribute *attr,
+-				const char *buf, size_t count)
++static unsigned int start_cmd;
++module_param(start_cmd, uint, 0644);
++MODULE_PARM_DESC(start_cmd, "Feedback command to send to the sensor after start (0 = none)");
++
++/*
++ * Send an &enum ipts_feedback_cmd_type to the sensor through the HID2ME buffer.
++ */
++static int ipts_send_sensor_cmd(struct ipts_context *ipts, u32 cmd)
+ {
+ 	int ret = 0;
+-	u32 cmd = 0;
+-	struct ipts_context *ipts = dev_get_drvdata(dev);
+-
+-	ret = kstrtou32(buf, 0, &cmd);
+-	if (ret)
+-		return ret;
+ 
+ 	if (cmd > IPTS_FEEDBACK_CMD_TYPE_HARD_RESET)
+ 		return -EINVAL;
+@@ -65,7 +66,26 @@ static ssize_t sensor_cmd_store(struct device *dev, struct device_attribute *att
+ 
+ 	mutex_unlock(&ipts->feature_lock);
+ 
+-	dev_info(dev, "Sensor command %u: %d\n", cmd, ret);
++	dev_info(ipts->dev, "Sensor command %u: %d\n", cmd, ret);
++	return ret;
++}
++
++/*
++ * Debug interface: writing an &enum ipts_feedback_cmd_type to sensor_cmd sends it to the
++ * sensor, see ipts_send_sensor_cmd().
++ */
++static ssize_t sensor_cmd_store(struct device *dev, struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	int ret = 0;
++	u32 cmd = 0;
++	struct ipts_context *ipts = dev_get_drvdata(dev);
++
++	ret = kstrtou32(buf, 0, &cmd);
++	if (ret)
++		return ret;
++
++	ret = ipts_send_sensor_cmd(ipts, cmd);
+ 	return ret ? ret : count;
+ }
+ static DEVICE_ATTR_WO(sensor_cmd);
+@@ -120,6 +140,12 @@ static int ipts_probe(struct mei_cl_device *cldev, const struct mei_cl_device_id
+ 	if (ret)
+ 		dev_warn(&cldev->dev, "Failed to create sensor_cmd: %d\n", ret);
+ 
++	/*
++	 * The result is only logged: the sensor works without the command, just worse.
++	 */
++	if (start_cmd)
++		ipts_send_sensor_cmd(ipts, start_cmd);
++
+ 	return 0;
+ }
+ 
+-- 
+2.55.0
+

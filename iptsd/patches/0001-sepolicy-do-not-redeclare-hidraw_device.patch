@@ -1,0 +1,31 @@
+From 47d9e1bda4755d09eaa6f5a85b0e96cc622b725c Mon Sep 17 00:00:00 2001
+From: PickleHik3 <Yunusp@virtuskuwait.com>
+Date: Sat, 26 Sep 2026 03:56:28 +0300
+Subject: [PATCH] sepolicy: do not redeclare hidraw_device
+
+Android 15 platform public policy already declares hidraw_device
+(system/sepolicy/public/device.te), so vendor_sepolicy.cil fails with
+'Duplicate declaration of type'.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ android/sepolicy/iptsd.te | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/android/sepolicy/iptsd.te b/android/sepolicy/iptsd.te
+index 7bb25de..adffa54 100644
+--- a/android/sepolicy/iptsd.te
++++ b/android/sepolicy/iptsd.te
+@@ -14,8 +14,7 @@ type iptsd_exec, exec_type, vendor_file_type, file_type;
+ # Allow init to transition into the iptsd domain
+ init_daemon_domain(iptsd)
+ 
+-# Define the hidraw device type
+-type hidraw_device, dev_type;
++# hidraw_device is declared by platform public sepolicy (system/sepolicy/public/device.te)
+ 
+ # Define a vendor property type for iptsd
+ vendor_internal_prop(iptsd_prop)
+-- 
+2.55.0
+

@@ -1,0 +1,24 @@
+# Apps removed from the base image. One image path per line (relative to the
+# image's /system). Google's versions come from the Play Store instead, so
+# they update on their own. Delete a line to keep an app.
+
+# replaced by Google apps from the Play Store
+product/app/Jelly                    # browser            -> Chrome
+product/app/Etar                     # calendar           -> Google Calendar
+product/app/Twelve                   # music player       -> YouTube Music
+product/app/Glimpse                  # gallery            -> Google Photos
+product/app/messaging                # SMS (no modem)     -> Google Messages
+product/app/Recorder                 # recorder           -> Google Recorder / Play
+product/priv-app/Dialer              # phone dialer: the Surface has no modem
+product/app/Camelot                  # PDF viewer         -> Drive / Files
+product/app/PhotoTable               # photo screensaver
+app/EasterEgg
+app/Stk                              # SIM toolkit (no SIM)
+app/SimAppDialog
+# replaced by Surface Center's updater
+system_ext/priv-app/BlissUpdater
+# retro launcher themes (Launcher3 stays)
+system_ext/priv-app/RetroStyle
+product/overlay/RetroTheme_*
+# second backup transport; Google One backup comes with GApps
+system_ext/priv-app/Seedvault

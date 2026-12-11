@@ -1,0 +1,180 @@
+#!/system/bin/sh
+# sp7ctl - SurfaceOS control tool (run as root: `su -c sp7ctl ...`)
+#
+#   sp7ctl status                         what is active right now
+#   sp7ctl linger [MIN]                   instant-wake window after screen off
+#                                         (0 = sleep at once, -1 = never sleep)
+#   sp7ctl profile [cool|balanced|performance]
+#   sp7ctl pl1 AC_W BAT_W                 sustained CPU power limit (watts)
+#   sp7ctl epp AC BAT                     intel_pstate EPP (0 perf .. 255 power)
+#   sp7ctl wifi-country [CC]              regulatory country, e.g. AU, US, DE
+#   sp7ctl wifi-reset                     reload the Wi-Fi driver
+#   sp7ctl touch-restart                  restart the touch daemon
+#   sp7ctl launcher [lawnchair [--recents]|launcher3]   home app (+ recents)
+#   sp7ctl reboot-windows                 restart into Windows once
+#   sp7ctl bootmenu [refind|grub|windows] which boot menu the firmware starts first
+#   sp7ctl update-apply PAYLOAD PROPS     install an OTA payload into the other slot
+#   sp7ctl version
+set -u
+PATH=/system/bin:/system/xbin:/vendor/bin:/system/vendor/bin:$PATH
+
+p() { getprop "persist.sys.sp7.$1"; }
+setp() { setprop "persist.sys.sp7.$1" "$2"; }
+say() { echo "$*"; }
+die() { echo "sp7ctl: $*" >&2; exit 1; }
+
+efivars=/sys/firmware/efi/efivars
+EFI_GUID=8be4df61-93ca-11d2-aa0d-00e098032b8c
+
+efi_mount() {
+	grep -q " $efivars efivarfs " /proc/mounts || mount -t efivarfs efivarfs $efivars 2>/dev/null ||
+		die "cannot mount efivarfs (booted in legacy BIOS mode?)"
+}
+
+# efi_find_entry PATTERN -> prints the 4-hex-digit number of the first
+# Boot#### whose description matches PATTERN
+efi_find_entry() {
+	local f n
+	for f in $efivars/Boot[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-$EFI_GUID; do
+		[ -e "$f" ] || continue
+		if tr -d '\000' < "$f" | grep -q "$1"; then
+			n=${f##*/Boot}; echo "${n%%-*}"; return 0
+		fi
+	done
+	return 1
+}
+
+# efi_write NAME HEXBYTES (value without the 4 attribute bytes)
+efi_write() {
+	local tmp=/data/local/tmp/.efivar.$$ hex=$2 i=0 oct=""
+	while [ $i -lt ${#hex} ]; do
+		oct="$oct\\$(printf '%03o' 0x$(echo "$hex" | cut -c$((i+1))-$((i+2))))"
+		i=$((i+2))
+	done
+	[ -e "$efivars/$1-$EFI_GUID" ] && chattr -i "$efivars/$1-$EFI_GUID" 2>/dev/null
+	# efivarfs needs the whole value (attributes + data) in one write()
+	printf "\\007\\000\\000\\000$oct" > "$tmp"
+	dd if="$tmp" of="$efivars/$1-$EFI_GUID" bs=$(stat -c %s "$tmp") count=1 2>/dev/null
+	local rc=$?
+	rm -f "$tmp"
+	return $rc
+}
+
+le16() { printf '%02X%02X' $((0x$1 & 0xff)) $((0x$1 >> 8)); }
+
+case "${1:-status}" in
+status)
+	say "SurfaceOS $(getprop ro.surfaceos.version) on $(cat /sys/class/dmi/id/product_name 2>/dev/null)"
+	say "slot:            $(getprop ro.boot.slot_suffix || true)"
+	say "linger (min):    $(p linger_min) (empty = default $(getprop ro.surfaceos.default_linger_min))"
+	say "profile:         $(p profile)"
+	say "power source:    $(cat /data/vendor/surfaceos/power_source 2>/dev/null)"
+	for z in /sys/class/powercap/intel-rapl:0 /sys/class/powercap/intel-rapl-mmio:0; do
+		[ -e $z/constraint_0_power_limit_uw ] && say "PL1 ${z##*/}: $(( $(cat $z/constraint_0_power_limit_uw) / 1000000 )) W"
+	done
+	say "EPP cpu0:        $(cat /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference 2>/dev/null)"
+	say "mem_sleep:       $(cat /sys/power/mem_sleep 2>/dev/null)"
+	say "wake locks:      $(cat /sys/power/wake_lock 2>/dev/null)"
+	if [ -r /sys/kernel/debug/pmc_core/slp_s0_residency_usec ]; then
+		say "S0ix residency:  $(cat /sys/kernel/debug/pmc_core/slp_s0_residency_usec) us"
+	fi
+	say "touch:           $(pidof iptsd >/dev/null && echo iptsd running || echo iptsd NOT running)"
+	say "wifi:            $(cmd wifi status 2>/dev/null | head -2 | tr '\n' ' ')"
+	;;
+linger)
+	[ -n "${2:-}" ] || { p linger_min; exit 0; }
+	case "$2" in -1|0|[0-9]*) ;; *) die "linger: minutes, 0 or -1" ;; esac
+	setp linger_min "$2"; say "instant-wake window: $2 min"
+	;;
+profile)
+	[ -n "${2:-}" ] || { p profile; exit 0; }
+	case "$2" in
+	cool)        setp pl1_ac_w 12; setp pl1_bat_w 9;  setp epp_ac 192; setp epp_bat 224 ;;
+	balanced)    setp pl1_ac_w ""; setp pl1_bat_w ""; setp epp_ac "";  setp epp_bat "" ;;
+	performance) setp pl1_ac_w 25; setp pl1_bat_w 15; setp epp_ac 64;  setp epp_bat 153 ;;
+	*) die "profile: cool, balanced or performance" ;;
+	esac
+	setp profile "$2"
+	/vendor/bin/sp7-power apply
+	say "profile: $2"
+	;;
+pl1) [ $# -eq 3 ] || die "usage: pl1 AC_W BAT_W"; setp pl1_ac_w "$2"; setp pl1_bat_w "$3"; /vendor/bin/sp7-power apply ;;
+epp) [ $# -eq 3 ] || die "usage: epp AC BAT"; setp epp_ac "$2"; setp epp_bat "$3"; /vendor/bin/sp7-power apply ;;
+wifi-country)
+	[ -n "${2:-}" ] || { p wifi_country; exit 0; }
+	cc=$(echo "$2" | tr a-z A-Z)
+	setp wifi_country "$cc"
+	cmd wifi force-country-code enabled "$cc" >/dev/null 2>&1 || iw reg set "$cc"
+	say "Wi-Fi country: $cc"
+	;;
+wifi-reset)
+	cmd wifi set-wifi-enabled disabled
+	sleep 2
+	rmmod iwlmvm 2>/dev/null; rmmod iwlwifi 2>/dev/null
+	modprobe iwlwifi && modprobe iwlmvm
+	sleep 1
+	cmd wifi set-wifi-enabled enabled
+	say "Wi-Fi driver reloaded"
+	;;
+touch-restart)
+	stop iptsd-runner; pkill -x iptsd; sleep 1; start iptsd-runner; say "touch restarted"
+	;;
+launcher)
+	[ -n "${2:-}" ] || { p launcher; exit 0; }
+	recents=0; [ "${3:-}" = --recents ] && recents=1
+	case "$2" in
+	lawnchair)
+		pkg=$(getprop ro.surfaceos.lawnchair_pkg)
+		[ -n "$pkg" ] || die "Lawnchair is not part of this build"
+		;;
+	launcher3) pkg=$(getprop ro.surfaceos.launcher3_pkg); pkg=${pkg:-com.android.launcher3}; recents=0 ;;
+	*) die "launcher: lawnchair [--recents] or launcher3" ;;
+	esac
+	cmd role add-role-holder --user 0 android.app.role.HOME "$pkg" 0 >/dev/null 2>&1 ||
+		die "could not make $pkg the home app"
+	# Lawnchair as the recents/gesture provider (QuickSwitch method) is
+	# opt-in: it depends on Lawnchair supporting this Android release.
+	if [ $recents = 1 ]; then
+		cmd overlay enable io.surfaceos.overlay.recents.lawnchair >/dev/null 2>&1
+	else
+		cmd overlay disable io.surfaceos.overlay.recents.lawnchair >/dev/null 2>&1
+	fi
+	setp launcher "$2"; setp launcher_recents $recents
+	say "home app: $2$([ $recents = 1 ] && echo ' (also recents; restart to apply)')"
+	;;
+reboot-windows)
+	efi_mount
+	n=$(efi_find_entry 'Windows Boot Manager') || die "no Windows Boot Manager entry in the firmware"
+	efi_write BootNext "$(le16 $n)" || die "cannot write BootNext"
+	sync; say "restarting into Windows (Boot$n)"
+	svc power reboot 2>/dev/null || reboot
+	;;
+bootmenu)
+	efi_mount
+	case "${2:-}" in
+	refind)  pat='SurfaceOS' ;;
+	grub)    pat='BlissOS' ;;
+	windows) pat='Windows Boot Manager' ;;
+	*) die "bootmenu: refind, grub or windows" ;;
+	esac
+	first=$(efi_find_entry "$pat") || die "no firmware entry matching '$pat'"
+	order=$(od -An -tx1 -v -j4 "$efivars/BootOrder-$EFI_GUID" | tr -d ' \n' | tr a-f A-F)
+	new=$(le16 $first); i=0
+	while [ $i -lt ${#order} ]; do
+		e=$(echo "$order" | cut -c$((i+1))-$((i+4)))
+		[ "$e" = "$(le16 $first)" ] || new="$new$e"
+		i=$((i+4))
+	done
+	efi_write BootOrder "$new" || die "cannot write BootOrder"
+	say "firmware will start Boot$first ($pat) first"
+	;;
+update-apply)
+	[ $# -eq 3 ] || die "usage: update-apply PAYLOAD.bin payload_properties.txt"
+	[ -n "$(getprop ro.boot.slot_suffix)" ] || die "this install has no A/B slots; reinstall from the ISO to get updates"
+	headers=$(cat "$3")
+	update_engine_client --update --payload="file://$2" --headers="$headers" || die "update_engine refused the payload"
+	update_engine_client --follow
+	;;
+version) getprop ro.surfaceos.version ;;
+*) sed -n '2,20p' "$0"; exit 1 ;;
+esac

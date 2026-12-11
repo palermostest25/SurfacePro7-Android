@@ -1,0 +1,160 @@
+#!/system/bin/sh
+# sp7-power - SurfaceOS power manager (started by init, runs as root)
+#
+#   sp7-power boot          one-shot tunables at post-fs-data (fast, no waits)
+#   sp7-power daemon        long-running: follows AC/battery, re-applies limits
+#   sp7-power apply         apply PL1/EPP for the current power source now
+#   sp7-power screen-off    start the instant-wake window (hybrid sleep)
+#   sp7-power screen-on     end it; check Wi-Fi came back after a real suspend
+#
+# Hybrid sleep: when the screen turns off we take a kernel wakelock with a
+# timeout (persist.sys.sp7.linger_min, default ro.surfaceos.default_linger).
+# Until it expires Android cannot suspend, so the screen comes back instantly
+# and nothing is lost. After it expires the normal Android autosuspend drops
+# into s2idle (S0ix), where Wi-Fi stays associated (wowlan_triggers=disconnect)
+# and wake is still about a second.
+#
+# Settings (persist.sys.sp7.*): linger_min, pl1_ac_w, pl1_bat_w, epp_ac,
+# epp_bat, gpu_min_mhz. Empty = the ro.surfaceos.default_* value.
+PATH=/system/bin:/system/xbin:/vendor/bin:/system/vendor/bin:$PATH
+STATE=/data/vendor/surfaceos
+LOCK=sp7_linger
+
+log() { echo "sp7-power: $*" > /dev/kmsg 2>/dev/null; }
+w() { [ -w "$1" ] && echo "$2" > "$1" 2>/dev/null; }
+cfg() {
+	local v
+	v=$(getprop "persist.sys.sp7.$1")
+	[ -n "$v" ] || v=$(getprop "ro.surfaceos.default_$1")
+	echo "${v:-$2}"
+}
+product() { cat /sys/class/dmi/id/product_name 2>/dev/null; }
+is_surface() { case "$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)" in Microsoft*) return 0 ;; esac; return 1; }
+
+on_ac() {
+	local s
+	for s in /sys/class/power_supply/*; do
+		case "$(cat $s/type 2>/dev/null)" in
+		Mains|USB|USB_PD|USB_C) [ "$(cat $s/online 2>/dev/null)" = 1 ] && return 0 ;;
+		esac
+	done
+	return 1
+}
+
+set_pl1() { # watts
+	local z uw=$(( $1 * 1000000 ))
+	[ "$1" -gt 0 ] 2>/dev/null || return 0
+	for z in /sys/class/powercap/intel-rapl:0 /sys/class/powercap/intel-rapl-mmio:0; do
+		[ -e $z/constraint_0_power_limit_uw ] || continue
+		w $z/enabled 1
+		w $z/constraint_0_power_limit_uw $uw
+	done
+}
+
+set_epp() {
+	local p
+	for p in /sys/devices/system/cpu/cpufreq/policy*; do
+		[ "$(cat $p/scaling_governor 2>/dev/null)" = powersave ] || w $p/scaling_governor powersave
+		w $p/energy_performance_preference "$1"
+	done
+}
+
+apply() {
+	local src pl1 epp
+	if on_ac; then src=ac; else src=bat; fi
+	pl1=$(cfg pl1_${src}_w 15)
+	epp=$(cfg epp_${src} 153)
+	set_pl1 "$pl1"
+	set_epp "$epp"
+	mkdir -p $STATE
+	echo "$src pl1=${pl1}W epp=$epp" > $STATE/power_source
+}
+
+boot() {
+	is_surface || return 0
+	# Runtime PM for every PCI device + deepest ASPM: measured 4.23 W -> 3.66 W
+	# idle on the SP7 (PickleHik3). Includes the AX201, NVMe, xHCI, IPU.
+	for c in /sys/bus/pci/devices/*/power/control; do w $c auto; done
+	w /sys/module/pcie_aspm/parameters/policy powersupersave
+	# USB autosuspend (Type Cover and Bluetooth tolerate it on Ice Lake)
+	for c in /sys/bus/usb/devices/*/power/control; do w $c auto; done
+	w /sys/module/snd_hda_intel/parameters/power_save 1
+	w /sys/module/snd_hda_intel/parameters/power_save_controller Y
+	w /proc/sys/kernel/nmi_watchdog 0
+	w /proc/sys/vm/dirty_writeback_centisecs 1500
+	# i915 parks at 300 MHz when idle and each UI frame starts there: floor
+	# 550 MHz removed shade/app-drawer jank at no measurable idle cost.
+	w /sys/class/drm/card0/gt_min_freq_mhz "$(cfg gpu_min_mhz 550)"
+	# s2idle is the only sleep state the SP7/SL3 firmware offers
+	w /sys/power/mem_sleep s2idle
+	# Wake on Wi-Fi (WoWLAN) needs the phy allowed to wake the system
+	for p in /sys/class/ieee80211/phy*/device/power/wakeup; do w $p enabled; done
+	# The lid/power button and Type Cover keys should wake; the RTC should not
+	# wake it for nothing (Bliss already disables RTC wake)
+	set_epp "$(cfg epp_bat 204)"
+}
+
+screen_off() {
+	local min
+	min=$(cfg linger_min 10)
+	# remember whether Wi-Fi was up, for the resume check
+	mkdir -p $STATE
+	if [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = up ] &&
+		iw dev wlan0 link 2>/dev/null | grep -q '^Connected'; then
+		echo 1 > $STATE/wifi_was_up
+	else
+		echo 0 > $STATE/wifi_was_up
+	fi
+	cat /sys/power/suspend_stats/success > $STATE/suspends_at_off 2>/dev/null
+	case "$min" in
+	0) ;;
+	-1) echo $LOCK > /sys/power/wake_lock ;;
+	*) echo "$LOCK $(( min * 60 * 1000000000 ))" > /sys/power/wake_lock ;;
+	esac
+	log "screen off: instant-wake window ${min} min"
+}
+
+screen_on() {
+	local before now
+	echo $LOCK > /sys/power/wake_unlock 2>/dev/null
+	before=$(cat $STATE/suspends_at_off 2>/dev/null)
+	now=$(cat /sys/power/suspend_stats/success 2>/dev/null)
+	[ "${before:-0}" != "${now:-0}" ] || return 0
+	log "screen on after $(( now - before )) suspend(s)"
+	# re-apply limits: firmware may reset PL1 across S0ix
+	apply
+	# Wi-Fi watchdog: if it was associated before sleep and is not ~20 s
+	# after wake, the firmware lost its state (seen with iwlmvm after
+	# s2idle without a WoWLAN BSS); reloading the driver fixes it.
+	[ "$(cat $STATE/wifi_was_up 2>/dev/null)" = 1 ] || return 0
+	[ "$(getprop persist.sys.sp7.wifi_watchdog)" = 0 ] && return 0
+	sleep 20
+	if ! iw dev wlan0 link 2>/dev/null | grep -q '^Connected'; then
+		log "Wi-Fi did not come back after resume: reloading iwlmvm"
+		/vendor/bin/sp7ctl wifi-reset > /dev/null 2>&1
+	fi
+}
+
+daemon() {
+	is_surface || exit 0
+	local last="" now
+	# thermald (started at boot_completed) rewrites PL1 on start; let it
+	# settle, then put ours back.
+	sleep 5
+	apply
+	while :; do
+		if on_ac; then now=ac; else now=bat; fi
+		[ "$now" = "$last" ] || { apply; last=$now; }
+		# frozen while suspended, so this costs nothing asleep
+		sleep 30
+	done
+}
+
+case "$1" in
+boot) boot ;;
+daemon) daemon ;;
+apply) apply ;;
+screen-off) screen_off ;;
+screen-on) screen_on ;;
+*) echo "usage: sp7-power boot|daemon|apply|screen-off|screen-on" >&2; exit 1 ;;
+esac

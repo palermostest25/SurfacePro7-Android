@@ -1,0 +1,35 @@
+# shellcheck shell=sh
+# SurfaceOS: sourced by the BlissOS initrd from <ISO>/scripts/ after its own
+# scripts. In installer mode it layers SurfaceOS' installer changes (boot
+# menu step, scaling) over the writable /install overlay.
+#
+# setup_install() below is BlissOS' own (initrd scripts/1-install) with one
+# step added at the end; modules/boot-menu/build.sh refuses to build if the
+# upstream function changes, so this copy cannot silently go stale.
+
+setup_install() {
+	# --- BlissOS (initrd scripts/1-install) ---
+	mkdir -p /install /tmp/i_workdir /tmp/i_upperdir
+	mount -o loop "/mnt/$SRC/$INSTALL" /install
+	mount -t overlay \
+		-o lowerdir=/install,upperdir=/tmp/i_upperdir,workdir=/tmp/i_workdir \
+		overlay /install
+	mount --move /android /install/android
+	mount --move /mnt /install/cdrom
+	if mountpoint -q /android; then
+		mount --move /android /install/source
+	else
+		mount --bind /install/cdrom /install/source
+	fi
+	rm -f /system
+	ln -s /install/android/system /
+	# --- SurfaceOS ---
+	if [ -d /install/cdrom/surfaceos/install ]; then
+		cp -a /install/cdrom/surfaceos/install/. /install/
+		case "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" in
+		"Surface Pro 7"*|"Surface Laptop 3"*)
+			# 2736x1824 / 2256x1504 panels: draw the installer at 2x
+			echo "QT_SCALE_FACTOR=2" >> /install/etc/environment ;;
+		esac
+	fi
+}

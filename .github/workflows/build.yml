@@ -1,0 +1,142 @@
+name: Build SurfaceOS
+
+# Daily: if BlissOS, GApps, Lawnchair or this repo changed since the last
+# release, build a new ISO + OTA update and publish them as a release. The
+# devices find it through the ota branch (ota.txt).
+on:
+  # test builds: push to a dev/... branch (ISO kept as a workflow artifact)
+  push:
+    branches: ["dev/**"]
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if nothing changed upstream
+        type: boolean
+        default: false
+      release:
+        description: Publish a release (off = build and keep artifacts only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.cmp.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve upstream versions
+        run: scripts/resolve-upstream.sh out
+      - id: cmp
+        name: Compare with the last release
+        run: |
+          new=$(cat out/inputs.fingerprint)
+          old=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/ota/fingerprint" || true)
+          echo "inputs: $new  last release: ${old:-none}"
+          if [ "$new" != "$old" ] || [ "${{ inputs.force }}" = true ] || [ "${{ github.event_name }}" = push ]; then
+            echo build=true >> "$GITHUB_OUTPUT"
+          else
+            echo build=false >> "$GITHUB_OUTPUT"
+            echo "Nothing changed; no build." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/2[0-6]* /opt/ghc \
+            /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/share/chromium \
+            /usr/local/lib/node_modules /usr/share/swift || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          df -h / /mnt
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            xorriso squashfs-tools cpio e2fsprogs kmod zip unzip \
+            protobuf-compiler python3-protobuf python3-cryptography \
+            clang lld llvm bc bison flex libelf-dev libssl-dev dwarves \
+            liblz4-dev liblzma-dev libzstd-dev uuid-dev libtool autoconf automake pkg-config >/dev/null
+          # erofs-utils with zstd (Ubuntu's 1.7 has none)
+          git clone -q --depth 1 -b v1.8.10 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git /tmp/erofs ||
+            git clone -q --depth 1 https://github.com/erofs/erofs-utils /tmp/erofs
+          (cd /tmp/erofs && ./autogen.sh >/dev/null && ./configure -q --enable-lzma --with-libzstd >/dev/null && make -s -j4 && sudo make -s install)
+          mkfs.erofs -V
+
+      - name: Build
+        env:
+          OTA_SIGNING_KEY: ${{ secrets.OTA_SIGNING_KEY }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: scripts/build.sh --work /mnt/work --out out
+
+      - name: Summary
+        if: always()
+        run: |
+          [ -f out/release-notes.md ] && cat out/release-notes.md >> "$GITHUB_STEP_SUMMARY" || true
+          ls -la out out/release 2>/dev/null || true
+
+      - name: Keep build info
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-info
+          path: |
+            out/*.env
+            out/*.md
+            out/ota.*
+            out/*.sha256
+            /mnt/work/artifacts/kmod/*.txt
+            /mnt/work/ops/
+          if-no-files-found: ignore
+
+      - name: Keep the ISO (no release)
+        if: ${{ success() && (github.event_name == 'push' || inputs.release == false || github.ref != 'refs/heads/main') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: iso
+          path: out/release/
+          retention-days: 7
+          compression-level: 0
+
+      - name: Publish release
+        if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
+        run: |
+          source out/build.env
+          gh release create "$RELEASE_TAG" out/release/* \
+            --title "$NAME" --notes-file out/release-notes.md --target "$GITHUB_SHA"
+          # update feed for devices
+          git fetch -q origin ota || true
+          dir=$(mktemp -d)
+          if git rev-parse -q --verify origin/ota >/dev/null; then
+            git worktree add -q "$dir" origin/ota && git -C "$dir" switch -q -C ota
+          else
+            git worktree add -q --orphan -b ota "$dir"
+          fi
+          if [ -f out/ota.txt ]; then cp out/ota.txt out/ota.json "$dir/"; fi
+          cp out/inputs.fingerprint "$dir/fingerprint"
+          cp out/resolved.env "$dir/last-build.env"
+          cd "$dir"
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "OTA: $RELEASE_TAG"
+          git push -q origin ota

@@ -1,0 +1,65 @@
+From 2b84c9706e6daa3f7d33fac4503e30d8b311fad2 Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Sat, 26 Sep 2026 21:51:25 +0300
+Subject: [PATCH] presets: Surface Pro 7 (045E:099F) with lower contact
+ thresholds
+
+Defaults (40/36) lost the finger on battery, when the tablet is not grounded
+through the charger: long swipes broke into many short contacts (29 of 61
+under 4 frames). 24/20 kept every stroke whole on battery (4 stars, 0
+breaks) with no ghost contacts on AC (15 s idle).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01XZmLTz1Bf5vzAG5Q1FRB57
+---
+ etc/Android.bp                 |  8 ++++++++
+ etc/presets/surface-pro-7.conf | 12 ++++++++++++
+ 2 files changed, 20 insertions(+)
+ create mode 100644 etc/presets/surface-pro-7.conf
+
+diff --git a/etc/Android.bp b/etc/Android.bp
+index d44f71e..19747de 100644
+--- a/etc/Android.bp
++++ b/etc/Android.bp
+@@ -90,6 +90,13 @@ prebuilt_etc {
+     proprietary: true,
+ }
+ 
++prebuilt_etc {
++    name: "surface-pro-7.conf",
++    src: "presets/surface-pro-7.conf",
++    sub_dir: "ipts",
++    proprietary: true,
++}
++
+ phony {
+     name: "iptsd-presets",
+     required: [
+@@ -104,5 +111,6 @@ phony {
+         "surface-pro-4-c.conf",
+         "surface-pro-5.conf",
+         "surface-pro-6.conf",
++        "surface-pro-7.conf",
+     ],
+ }
+diff --git a/etc/presets/surface-pro-7.conf b/etc/presets/surface-pro-7.conf
+new file mode 100644
+index 0000000..da30e41
+--- /dev/null
++++ b/etc/presets/surface-pro-7.conf
+@@ -0,0 +1,12 @@
++[Device]
++Vendor = 0x045E
++Product = 0x099F
++
++[Contacts]
++# On battery (not grounded through the charger) the finger signal is much
++# weaker, and with the defaults (40/36) long swipes broke into many short
++# contacts. Measured on the device: 29 of 61 contacts under 4 frames on
++# battery vs 0 of 9 on AC; with 24/20, 0 broken contacts in 4 stars on
++# battery and no ghost contacts in 15 s idle on AC.
++ActivationThreshold = 24
++DeactivationThreshold = 20
+-- 
+2.55.0
+

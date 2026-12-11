@@ -1,0 +1,425 @@
+From 0c98ab43456920aebae7d34bbac9da8fe8034d73 Mon Sep 17 00:00:00 2001
+From: PickleHik3 <vajdan.amal@live.com>
+Date: Sun, 27 Sep 2026 09:24:32 +0300
+Subject: [PATCH] iptsd-runner: replace stale instances without blocking after
+ resume
+
+The ipts driver is removed and probed again on every suspend (the MEI bus
+removes its clients), so an iptsd spawned before a suspend always drives
+a dead device afterwards, even when the new device reuses /dev/hidrawN.
+
+Before, the runner handled this by killing everything on the resume tick,
+sleeping 500 ms, then rescanning, plus a 500 ms debounce on every inotify
+event. Short suspends (< 1 s) were not detected at all, and an old iptsd on
+a reused path kept the path tracked, so the new device was not picked up
+until the old instance gave up on its own (50 read errors, ~5 s).
+
+Now each instance records the node's inode/rdev and the suspend time at
+spawn. An instance is stale if its node is gone or replaced, or a suspend
+happened since it was spawned. Rescans send stale instances SIGTERM (and
+SIGKILL after 1 s) without waiting; the replacement is spawned after the
+old one is reaped, so the two never overlap (hidraw ioctls go by minor, so
+the old instance's exit-time set_mode(Singletouch) would otherwise hit the
+new device). The resume handler no longer blocks, the rescan debounce is
+50 ms and only ever shortened by new events, short suspends trigger a
+rescan too, and a child that exits unasked within 2 s of spawning is
+restarted after 1 s instead of in a tight loop.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QrYmdc3VETFBgxdyiPY5Y2
+---
+ android/README.md          |  13 ++-
+ android/device_manager.cpp | 214 +++++++++++++++++++++++++++++++------
+ android/device_manager.h   |  18 ++++
+ 3 files changed, 210 insertions(+), 35 deletions(-)
+
+diff --git a/android/README.md b/android/README.md
+index 96a2d04..6833c6e 100644
+--- a/android/README.md
++++ b/android/README.md
+@@ -170,8 +170,17 @@ When `persist.vendor.iptsd.reload_on_resume` is set to `1`:
+ 4. **Wait** — 3 seconds for the driver to create new hidraw devices.
+ 5. **Rescan** — finds the new devices and spawns fresh iptsd instances.
+ 
+-When disabled (`0`), the runner still detects resume but only kills stale
+-iptsd instances and rescans — no module reload.
++When disabled (`0`), the runner still detects resume but only stops stale
++iptsd instances and rescans — no module reload, and nothing blocks.
++
++An instance is stale when its hidraw node is gone or was replaced (different
++inode or device number), or when it was spawned before a suspend: the MEI bus
++removes the `ipts` client on every suspend, so the device behind the instance
++is gone even if the new one reuses the same `/dev/hidrawN`. Stale instances get
++`SIGTERM` (then `SIGKILL` after 1 s) and are reaped via `SIGCHLD`; the new
++instance is spawned only after that, 50 ms after the last event, because
++hidraw ioctls go by minor and an exiting old instance would otherwise switch
++the new device back to singletouch mode.
+ 
+ ## Non-IPTS Hardware
+ 
+diff --git a/android/device_manager.cpp b/android/device_manager.cpp
+index 7de64d0..679f8ad 100644
+--- a/android/device_manager.cpp
++++ b/android/device_manager.cpp
+@@ -34,6 +34,7 @@
+ #include <sys/epoll.h>
+ #include <sys/inotify.h>
+ #include <sys/signalfd.h>
++#include <sys/stat.h>
+ #include <sys/timerfd.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
+@@ -55,12 +56,28 @@
+ #define ALOGD(...) fprintf(stderr, "D: " __VA_ARGS__), fprintf(stderr, "\n")
+ #endif
+ 
+-/* Debounce delay for rescans after inotify events (milliseconds) */
+-#define RESCAN_DEBOUNCE_MS 500
++/*
++ * Debounce delay for rescans after inotify events and child exits (milliseconds).
++ * Kept short: after resume the new hidraw node is the last thing to appear, and
++ * every millisecond here is a millisecond without touch.
++ */
++#define RESCAN_DEBOUNCE_MS 50
+ 
+-/* Delay before restarting a crashed instance (seconds) */
++/* Delay before restarting an instance that exited on its own right after spawn (seconds) */
+ #define RESTART_DELAY_S 1
+ 
++/* An instance that exits unasked within this time counts as a crash (seconds) */
++#define CRASH_WINDOW_S 2
++
++/* Grace period between SIGTERM and SIGKILL for a stale instance (milliseconds) */
++#define STOP_GRACE_MS 1000
++
++/*
++ * Any growth of the suspend time above this means a suspend happened (milliseconds).
++ * The two clocks are read one after the other, so allow a little jitter.
++ */
++#define SUSPEND_EPSILON_MS 10
++
+ /* Maximum consecutive restart failures before giving up on a device */
+ #define MAX_RESTART_FAILURES 10
+ 
+@@ -140,6 +157,49 @@ static void get_suspend_delta(struct timespec *delta)
+ 	}
+ }
+ 
++/**
++ * Difference a - b in milliseconds.
++ */
++static long timespec_diff_ms(const struct timespec *a, const struct timespec *b)
++{
++	return (long)(a->tv_sec - b->tv_sec) * 1000L +
++	       (a->tv_nsec - b->tv_nsec) / 1000000L;
++}
++
++/**
++ * Check whether the system was suspended since the given suspend delta was taken.
++ */
++static int suspended_since(const struct timespec *then)
++{
++	struct timespec now;
++
++	get_suspend_delta(&now);
++	return timespec_diff_ms(&now, then) > SUSPEND_EPSILON_MS;
++}
++
++/**
++ * Check whether an instance no longer drives the device it was spawned for.
++ *
++ * On every suspend the ipts driver is removed and probed again (the MEI bus removes
++ * its clients), so the hidraw device behind an instance spawned before a suspend is
++ * gone, even when a new device reuses the same /dev/hidrawN path. Such an instance
++ * must be stopped before a new one is spawned: its fd refers to the dead device, and
++ * hidraw ioctls go by minor, so its exit-time set_mode(Singletouch) would otherwise
++ * hit the new device.
++ */
++static int instance_is_stale(const struct iptsd_instance *inst)
++{
++	struct stat st;
++
++	if (suspended_since(&inst->spawn_suspend_delta))
++		return 1;
++
++	if (stat(inst->device_path, &st) != 0)
++		return 1;
++
++	return st.st_rdev != inst->node_rdev || st.st_ino != inst->node_ino;
++}
++
+ /**
+  * Check if a kernel module is currently loaded by scanning /proc/modules.
+  *
+@@ -254,11 +314,17 @@ static int spawn_iptsd(struct device_manager *mgr, const char *device_path,
+ {
+ 	pid_t pid;
+ 	struct iptsd_instance *inst;
++	struct stat st;
+ 
+ 	/* Don't spawn if already tracked */
+ 	if (find_instance_by_path(mgr, device_path))
+ 		return 0;
+ 
++	if (stat(device_path, &st) != 0) {
++		ALOGW("stat(%s) failed: %s", device_path, strerror(errno));
++		return -errno;
++	}
++
+ 	inst = alloc_instance(mgr);
+ 	if (!inst) {
+ 		ALOGE("Maximum number of instances (%d) reached, cannot spawn for %s",
+@@ -290,6 +356,10 @@ static int spawn_iptsd(struct device_manager *mgr, const char *device_path,
+ 	inst->type = info->type;
+ 	inst->vendor = info->vendor;
+ 	inst->product = info->product;
++	inst->node_rdev = st.st_rdev;
++	inst->node_ino = st.st_ino;
++	clock_gettime(CLOCK_MONOTONIC, &inst->spawn_time);
++	get_suspend_delta(&inst->spawn_suspend_delta);
+ 
+ 	ALOGI("Spawned iptsd (pid %d) for %s [%04x:%04x %s]",
+ 	      pid, device_path, info->vendor, info->product,
+@@ -298,18 +368,43 @@ static int spawn_iptsd(struct device_manager *mgr, const char *device_path,
+ 	return 0;
+ }
+ 
++/**
++ * Arm the rescan timer to fire in at most delay_ms.
++ *
++ * A rescan that is already due sooner is kept, so a burst of events causes one
++ * rescan shortly after the first event instead of being pushed back by each one.
++ */
++static void arm_rescan_timer_ms(struct device_manager *mgr, long delay_ms)
++{
++	struct itimerspec cur;
++	struct itimerspec ts;
++
++	if (timerfd_gettime(mgr->timer_fd, &cur) == 0 &&
++	    (cur.it_value.tv_sec != 0 || cur.it_value.tv_nsec != 0)) {
++		long remaining_ms = (long)cur.it_value.tv_sec * 1000L +
++				    cur.it_value.tv_nsec / 1000000L;
++
++		if (remaining_ms <= delay_ms)
++			return;
++	}
++
++	memset(&ts, 0, sizeof(ts));
++	ts.it_value.tv_sec = delay_ms / 1000;
++	ts.it_value.tv_nsec = (delay_ms % 1000) * 1000000L;
++
++	/* A zero it_value would disarm the timer */
++	if (ts.it_value.tv_sec == 0 && ts.it_value.tv_nsec == 0)
++		ts.it_value.tv_nsec = 1;
++
++	timerfd_settime(mgr->timer_fd, 0, &ts, NULL);
++}
++
+ /**
+  * Arm the debounce timer to trigger a rescan after RESCAN_DEBOUNCE_MS.
+  */
+ static void arm_rescan_timer(struct device_manager *mgr)
+ {
+-	struct itimerspec ts;
+-
+-	memset(&ts, 0, sizeof(ts));
+-	ts.it_value.tv_sec = RESCAN_DEBOUNCE_MS / 1000;
+-	ts.it_value.tv_nsec = (RESCAN_DEBOUNCE_MS % 1000) * 1000000L;
+-
+-	timerfd_settime(mgr->timer_fd, 0, &ts, NULL);
++	arm_rescan_timer_ms(mgr, RESCAN_DEBOUNCE_MS);
+ }
+ 
+ /**
+@@ -525,19 +620,46 @@ int dm_scan_and_reconcile(struct device_manager *mgr)
+ 
+ 	ALOGD("Scanning for IPTS devices...");
+ 
+-	/* Mark devices that no longer exist as dead */
++	/*
++	 * Stop instances whose device is gone or was replaced (e.g. by a suspend).
++	 * They are reaped via SIGCHLD, which schedules the rescan that spawns the
++	 * replacement. The path stays tracked until then, so the old and the new
++	 * instance never run at the same time.
++	 */
+ 	for (i = 0; i < mgr->instance_count; i++) {
+-		if (!mgr->instances[i].active)
++		struct iptsd_instance *inst = &mgr->instances[i];
++
++		if (!inst->active)
+ 			continue;
+ 
+-		if (access(mgr->instances[i].device_path, F_OK) != 0) {
+-			ALOGI("Device %s disappeared, marking instance (pid %d) for cleanup",
+-			      mgr->instances[i].device_path,
+-			      mgr->instances[i].pid);
++		if (inst->stopping) {
++			struct timespec now;
+ 
+-			/* Send SIGTERM — the instance will be reaped via SIGCHLD */
+-			kill(mgr->instances[i].pid, SIGTERM);
++			clock_gettime(CLOCK_MONOTONIC, &now);
++			if (timespec_diff_ms(&now, &inst->stop_time) >= STOP_GRACE_MS) {
++				ALOGW("iptsd (pid %d) for %s ignored SIGTERM, sending SIGKILL",
++				      inst->pid, inst->device_path);
++				kill(inst->pid, SIGKILL);
++			} else {
++				arm_rescan_timer_ms(mgr, STOP_GRACE_MS -
++					timespec_diff_ms(&now, &inst->stop_time));
++			}
++			continue;
+ 		}
++
++		if (!instance_is_stale(inst))
++			continue;
++
++		ALOGI("Device %s is gone or was replaced, stopping instance (pid %d)",
++		      inst->device_path, inst->pid);
++
++		/* Send SIGTERM — the instance will be reaped via SIGCHLD */
++		kill(inst->pid, SIGTERM);
++		inst->stopping = 1;
++		clock_gettime(CLOCK_MONOTONIC, &inst->stop_time);
++
++		/* Come back to escalate if it does not exit */
++		arm_rescan_timer_ms(mgr, STOP_GRACE_MS);
+ 	}
+ 
+ 	/* Scan /dev/ for hidraw devices */
+@@ -610,6 +732,8 @@ int dm_reap_children(struct device_manager *mgr)
+ 	pid_t pid;
+ 	int status;
+ 
++	mgr->reaped_crash = 0;
++
+ 	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+ 		struct iptsd_instance *inst = find_instance_by_pid(mgr, pid);
+ 
+@@ -624,8 +748,22 @@ int dm_reap_children(struct device_manager *mgr)
+ 				      WTERMSIG(status));
+ 			}
+ 
++			/*
++			 * An instance that exits on its own right after being spawned is
++			 * probably failing to start; don't respawn it in a tight loop.
++			 */
++			if (!inst->stopping) {
++				struct timespec now;
++
++				clock_gettime(CLOCK_MONOTONIC, &now);
++				if (timespec_diff_ms(&now, &inst->spawn_time) <
++				    CRASH_WINDOW_S * 1000L)
++					mgr->reaped_crash = 1;
++			}
++
+ 			inst->active = 0;
+ 			inst->pid = 0;
++			inst->stopping = 0;
+ 		} else {
+ 			ALOGW("Reaped unknown child pid %d", pid);
+ 		}
+@@ -735,15 +873,12 @@ void dm_handle_resume(struct device_manager *mgr)
+ 		ALOGI("=== Resume detected — module reload disabled, rescanning ===");
+ 
+ 		/*
+-		 * Without module reload, just kill stale instances and rescan.
+-		 * This handles the normal case where the driver resumes fine
+-		 * but the hidraw path may have changed.
++		 * Without module reload, stop the instances that were spawned before
++		 * the suspend (their device was removed and probed again) and rescan.
++		 * Nothing blocks here: the old instances are reaped via SIGCHLD, and
++		 * the new hidraw node (it appears ~0.2 s after resume) is picked up
++		 * through inotify, so touch is back as soon as the device is.
+ 		 */
+-		dm_kill_all(mgr);
+-
+-		/* Brief delay for devices to stabilize */
+-		usleep(500000); /* 500ms */
+-
+ 		dm_scan_and_reconcile(mgr);
+ 	}
+ 
+@@ -787,7 +922,11 @@ int dm_run(struct device_manager *mgr)
+ 					 */
+ 					ALOGI("Reaped %d child(ren), scheduling rescan",
+ 					      reaped);
+-					arm_rescan_timer(mgr);
++
++					if (mgr->reaped_crash)
++						arm_rescan_timer_ms(mgr, RESTART_DELAY_S * 1000L);
++					else
++						arm_rescan_timer(mgr);
+ 				}
+ 
+ 			} else if (fd == mgr->inotify_fd) {
+@@ -838,16 +977,25 @@ int dm_run(struct device_manager *mgr)
+ 
+ 					get_suspend_delta(&now_delta);
+ 
+-					long delta_secs =
+-						now_delta.tv_sec -
+-						mgr->last_suspend_delta.tv_sec;
++					long delta_ms =
++						timespec_diff_ms(&now_delta,
++								 &mgr->last_suspend_delta);
+ 
+-					if (delta_secs >= SUSPEND_THRESHOLD_S) {
++					if (delta_ms >= SUSPEND_THRESHOLD_S * 1000L) {
+ 						ALOGI("Suspend detected: "
+-						      "suspend time increased by %ld seconds",
+-						      delta_secs);
++						      "suspend time increased by %ld ms",
++						      delta_ms);
+ 						mgr->last_suspend_delta = now_delta;
+ 						dm_handle_resume(mgr);
++					} else if (delta_ms > SUSPEND_EPSILON_MS) {
++						/*
++						 * A short suspend still removes and
++						 * re-probes the ipts device.
++						 */
++						ALOGI("Short suspend detected (%ld ms), "
++						      "rescanning", delta_ms);
++						mgr->last_suspend_delta = now_delta;
++						dm_scan_and_reconcile(mgr);
+ 					} else {
+ 						mgr->last_suspend_delta = now_delta;
+ 					}
+diff --git a/android/device_manager.h b/android/device_manager.h
+index c9d6409..eae2d5e 100644
+--- a/android/device_manager.h
++++ b/android/device_manager.h
+@@ -34,6 +34,21 @@ struct iptsd_instance {
+ 	enum ipts_device_type type;    /* Touchscreen or touchpad */
+ 	uint16_t vendor;
+ 	uint16_t product;
++
++	/*
++	 * Identity of the device node at spawn time. hidraw minors are reused, so after a
++	 * suspend the path can be the same while the device behind it is new.
++	 */
++	dev_t node_rdev;
++	ino_t node_ino;
++
++	struct timespec spawn_time;    /* CLOCK_MONOTONIC time of the spawn */
++
++	/* Suspend time (CLOCK_BOOTTIME - CLOCK_MONOTONIC) when the instance was spawned */
++	struct timespec spawn_suspend_delta;
++
++	int stopping;                  /* Non-zero once SIGTERM was sent */
++	struct timespec stop_time;     /* CLOCK_MONOTONIC time of the SIGTERM */
+ };
+ 
+ /**
+@@ -71,6 +86,9 @@ struct device_manager {
+ 	 */
+ 	int reload_on_resume;
+ 
++	/* Set by dm_reap_children() if a child exited unasked right after spawn */
++	int reaped_crash;
++
+ 	volatile int should_stop;
+ };
+ 
+-- 
+2.55.0
+
