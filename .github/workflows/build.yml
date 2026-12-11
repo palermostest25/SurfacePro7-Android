@@ -4,9 +4,10 @@ name: Build SurfaceOS
 # release, build a new ISO + OTA update and publish them as a release. The
 # devices find it through the ota branch (ota.txt).
 on:
-  # test builds: push to a dev/... branch (ISO kept as a workflow artifact)
+  # every push to main builds and publishes a release (docs-only changes skip)
   push:
-    branches: ["dev/**"]
+    branches: ["main"]
+    paths-ignore: ["**.md", "LICENSE", "docs/**"]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -110,7 +111,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Keep the ISO (no release)
-        if: ${{ success() && (github.event_name == 'push' || inputs.release == false || github.ref != 'refs/heads/main') }}
+        if: ${{ success() && (inputs.release == false || github.ref != 'refs/heads/main') }}
         uses: actions/upload-artifact@v4
         with:
           name: iso
@@ -119,7 +120,7 @@ jobs:
           compression-level: 0
 
       - name: Publish release
-        if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.release) }}
         run: |
           source out/build.env
           gh release create "$RELEASE_TAG" out/release/* \
