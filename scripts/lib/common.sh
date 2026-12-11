@@ -23,7 +23,7 @@ fetch() {
 	[ -s "$out" ] && { info "cached: $out"; return 0; }
 	mkdir -p "$(dirname "$out")"
 	info "downloading $url"
-	curl -fL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+	curl -fL --no-progress-meter --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
 		-o "$out.part" "$url"
 	mv "$out.part" "$out"
 }
