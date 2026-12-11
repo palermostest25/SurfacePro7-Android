@@ -227,7 +227,7 @@ fi
 # ------------------------------------------------------------- 7. ISO ------
 if [ $DO_ISO = 1 ]; then
 	group "system.efs"
-	mkfs.erofs -zzstd,level=15 -C 262144 --all-root -T "$BUILD_EPOCH" "$WORK/system.efs" "$EFS_DIR" >/dev/null
+	mkfs.erofs -zzstd,level=3 -C 262144 --all-root -T "$BUILD_EPOCH" "$WORK/system.efs" "$EFS_DIR" >/dev/null
 	info "system.efs $(( $(stat -c %s "$WORK/system.efs") / 1048576 )) MiB"
 	rm -rf "$EFS_DIR"
 	endgroup
@@ -237,8 +237,21 @@ if [ $DO_ISO = 1 ]; then
 	for p in "$ISO_ADD"/*; do maps+=(-map "$p" "/$(basename "$p")"); done
 	cp "$REPO_ROOT/README.md" "$WORK/README.txt" 2>/dev/null && maps+=(-map "$WORK/README.txt" /SURFACEOS-README.txt)
 	rm -f "$OUT/$NAME.iso"
-	xorriso -indev "$ISO" -outdev "$OUT/$NAME.iso" -boot_image any replay \
+	# Same boot setup as BlissOS' grub-mkrescue ISO (BIOS El Torito + UEFI
+	# efi.img + hybrid MBR/GPT), minus the Mac HFS+ hybrid: "-boot_image any
+	# replay" would copy the old GPT, whose entries overlap once files move.
+	xorriso -indev "$ISO" -outdev "$OUT/$NAME.iso" \
 		-volid "$VOLID" \
+		-boot_image any discard \
+		-boot_image grub grub2_mbr=--interval:imported_iso:0s-15s:zero_mbrpt,zero_gpt,zero_apm:"$ISO" \
+		-boot_image any partition_table=on -boot_image any partition_cyl_align=off \
+		-boot_image any partition_offset=0 -boot_image any cat_path=/boot.catalog \
+		-boot_image grub bin_path=/boot/grub/i386-pc/eltorito.img -boot_image any platform_id=0x00 \
+		-boot_image any emul_type=no_emulation -boot_image any load_size=2048 \
+		-boot_image any boot_info_table=on -boot_image grub grub2_boot_info=on \
+		-boot_image any next \
+		-boot_image any efi_path=/efi.img -boot_image any platform_id=0xef \
+		-boot_image any emul_type=no_emulation -boot_image any efi_boot_part=--efi-boot-image \
 		-map "$WORK/system.efs" /system.efs \
 		"${maps[@]}" -end 2>&1 | grep -vE '^xorriso : UPDATE|^$' | tail -5
 	rm -f "$WORK/system.efs"
