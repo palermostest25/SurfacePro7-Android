@@ -12,8 +12,9 @@ export PATH=$BT:$PATH
 need javac aapt2 d8
 
 mkdir -p "$W/classes" "$W/dex"
-javac -source 11 -target 11 -nowarn -encoding UTF-8 -bootclasspath "$JAR" -classpath "$JAR" \
-	-d "$W/classes" $(find "$A/src" -name '*.java') 2>&1 | grep -v 'bootstrap classpath' || true
+# java.* from the JDK, android.* from android.jar; d8 turns it into dex
+javac -source 17 -target 17 -nowarn -encoding UTF-8 -Xlint:-options -classpath "$JAR" \
+	-d "$W/classes" $(find "$A/src" -name '*.java')
 ls "$W"/classes/io/surfaceos/center/MainActivity.class >/dev/null || die "javac failed"
 d8 --release --min-api 33 --lib "$JAR" --output "$W/dex" $(find "$W/classes" -name '*.class')
 aapt2 compile --dir "$A/res" -o "$W/res.zip"
