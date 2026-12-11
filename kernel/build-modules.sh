@@ -45,6 +45,10 @@ if [ ! -d "$KSRC/.git" ]; then
 	git -C "$KSRC" remote add origin "$KERNEL_REPO"
 	git -C "$KSRC" fetch -q --depth 1 origin "${KERNEL_SHA:-refs/heads/$KERNEL_BRANCH}"
 	git -C "$KSRC" checkout -q FETCH_HEAD
+	# KernelSU is a submodule that drivers/Kconfig sources
+	if [ -f "$KSRC/.gitmodules" ]; then
+		git -C "$KSRC" submodule update -q --init --depth 1 --recommend-shallow
+	fi
 	endgroup
 fi
 src_ver=$(make -s -C "$KSRC" kernelversion)
