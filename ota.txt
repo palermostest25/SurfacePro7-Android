@@ -1,13 +1,13 @@
 # SurfaceOS update feed (read by sp7d on the device)
-version=v20.2-sp7.20261211.2255
-datetime=1797029702
+version=v20.2-sp7.20261213.1734
+datetime=1797183278
 base=BlissOS-v20.2-x86_64_tablet-OFFICIAL-vanilla-DesktopAlpha-2026120418
-notes_url=https://github.com/palermostest25/SurfacePro7-Android/releases/tag/v20.2-sp7.20261211.2255
-payload_size=2572557600
-payload_sha256=e8e4bd9f13f71fb00dfcf856ca75a68c29bbe19b0c0e7ad638ed295c5eee71ef
-header_FILE_HASH=6OS9nxP3H7AN/PhWynWmjCm74ZsMDnrWOO0pXF7uce8=
-header_FILE_SIZE=2572557600
-header_METADATA_HASH=8BCfKypQ81aW/BG+d8/BkUhnUFjUnDubXs4UH3k6t1c=
+notes_url=https://github.com/palermostest25/SurfacePro7-Android/releases/tag/v20.2-sp7.20261213.1734
+payload_size=2572560748
+payload_sha256=b05c8c2ee541006d274576c23485fdb0b80125d54f956c24e111b54de55695a1
+header_FILE_HASH=sFyMLuVBAG0nRXbCNIX9sLgBJdVPlWwk4RG1TeVWlaE=
+header_FILE_SIZE=2572560748
+header_METADATA_HASH=3zQoJrYdvovxlIh7puaLjmWsNPdixYtc0aC9lQu0wPE=
 header_METADATA_SIZE=165459
-part=https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261211.2255/SurfaceOS-v20.2-sp7.20261211.2255.payload.part00 1992294400 650833a8198e817d29b257f00c38d21fbbe5c729ef41b91d85e5da5829be253e
-part=https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261211.2255/SurfaceOS-v20.2-sp7.20261211.2255.payload.part01 580263200 973c015bd5442e148a737b6ab462c43b47d3bd28569637e8c76270fb50177a70
+part=https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261213.1734/SurfaceOS-v20.2-sp7.20261213.1734.payload.part00 1992294400 5096ba34465d3656067a0afb9a0959e6ddce16db416ecb73a416912dfb71a499
+part=https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261213.1734/SurfaceOS-v20.2-sp7.20261213.1734.payload.part01 580266348 816ff6bc15e645c9c8d1c9167c9c828f1228ef841f188d34413dc14ee199fe3a
