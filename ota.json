@@ -1,30 +1,30 @@
 {
   "response": [
     {
-      "datetime": 1798541681,
-      "version": "v20.2-sp7.20261229.1054",
-      "filename": "v20.2-sp7.20261229.1054.payload",
-      "size": 2572650168,
-      "sha256": "c928a535ca266f9f85a4b6cfe82c6c7758370d778d56147899fbff8f1b14de29",
+      "datetime": 1798627277,
+      "version": "v20.2-sp7.20261230.1041",
+      "filename": "v20.2-sp7.20261230.1041.payload",
+      "size": 2572649604,
+      "sha256": "91bec3519058813cbe7f6b30582b0c14c6f947b75bc6486999ac3237cb751e95",
       "parts": [
         {
-          "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261229.1054/SurfaceOS-v20.2-sp7.20261229.1054.payload.part00",
+          "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261230.1041/SurfaceOS-v20.2-sp7.20261230.1041.payload.part00",
           "size": 1992294400,
-          "sha256": "e23a8737b48bf3ae00046f86f0a8b3325e5a093f76a171ff71a3c7e4c7555644"
+          "sha256": "cc33e4dec8d522d6f32cdf68613eda262c9b8c9f7ff3b6898568121421c94a9c"
         },
         {
-          "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261229.1054/SurfaceOS-v20.2-sp7.20261229.1054.payload.part01",
-          "size": 580355768,
-          "sha256": "7fde6edb6c3447d1432e6a1e1bc4923a4aec402f4d747dc310fe9c1cd402d0cc"
+          "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/download/v20.2-sp7.20261230.1041/SurfaceOS-v20.2-sp7.20261230.1041.payload.part01",
+          "size": 580355204,
+          "sha256": "ede73a2a37b7546ed09b9451f61bcd301d4882e2c88770fa5099a666633c4c6c"
         }
       ],
       "payload_properties": {
-        "FILE_HASH": "ySilNcomb5+FpLbP6Cxsd1g3DXeNVhR4mfv/jxsU3ik=",
-        "FILE_SIZE": "2572650168",
-        "METADATA_HASH": "pClind9hx8WfUeriDqb8c9dSb+TcXzFFEPbxQQtdtZs=",
+        "FILE_HASH": "kb7DUZBYgTy+f2swWCsMFMb5R7dbxkhpmawyN8t1HpU=",
+        "FILE_SIZE": "2572649604",
+        "METADATA_HASH": "6/+Ya5dtuqaLyaV+tBXUY0W5XIaSedGjLBUu8arMY2o=",
         "METADATA_SIZE": "165459"
       },
-      "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/tag/v20.2-sp7.20261229.1054",
+      "url": "https://github.com/palermostest25/SurfacePro7-Android/releases/tag/v20.2-sp7.20261230.1041",
       "romtype": "release"
     }
   ]
